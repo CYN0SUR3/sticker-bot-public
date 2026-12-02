@@ -2,6 +2,7 @@
 // ПУБЛІЧНИЙ БОТ
 // Доступ відкритий для всіх, без списку дозволених і без оплати.
 // Таблиці в Supabase: pub_users, pub_packs.
+// Спрощена версія: створення наборів, додавання, копіювання старих наборів. Без обмежень.
 // =====================================================================
 
 const sharp = require("sharp");
@@ -207,11 +208,18 @@ async function findCloneRow(userId, source) {
 const deletePackRow = (name) =>
   sbJson(`pub_packs?pack_name=eq.${encodeURIComponent(name)}`, { method: "DELETE" });
 
-const updatePackRow = (name, fields) =>
-  sbJson(`pub_packs?pack_name=eq.${encodeURIComponent(name)}`, {
-    method: "PATCH",
-    body: JSON.stringify(fields),
+// ---------- Запис створеного набору (для списку «Мої набори») ----------
+// Набір записується в список лише після того, як він справді створений
+async function recordCreated(result, st, userId) {
+  if (!result.__created) return;
+  await recordPack({
+    pack_name: st.pack_name,
+    user_id: userId,
+    title: st.title,
+    kind: st.kind,
+    variant: st.variant,
   });
+}
 
 // ---------- Кнопки і тексти ----------
 const MAIN_MENU = {
@@ -271,8 +279,8 @@ const HELP_TEXT =
   "Я роблю наліпки та кастомні емоджі 🙂\n\n" +
   "/newsticker — створити стікер-пак (можна додавати картинки, відео, GIF і готові наліпки)\n" +
   "/newemoji — створити набір емоджі (адаптивні або звичайні)\n" +
-  "/mypacks — мої набори (додати, перейменувати, видалити)\n" +
-  "/clonepack — скопіювати старий набір, щоб його можна було редагувати\n" +
+  "/mypacks — мої набори (щоб додати в них ще)\n" +
+  "/clonepack — скопіювати старий набір (потім можна додавати в копію нове)\n" +
   "/done — завершити набір\n" +
   "/cancel — скасувати\n" +
   "/id — дізнатись свій Telegram ID\n\n" +
@@ -544,22 +552,28 @@ async function uploadToSet(userId, st, source, emoji, format) {
   if (!res.ok && /already occupied|already exists/i.test(res.description || "")) {
     return add();
   }
+  if (res.ok) res.__created = true;
   return res;
 }
 
 // Додавання готової наліпки (яку користувач переслав боту)
-async function importSticker(msg, st) {
+async function importSticker(msg, st, quiet = false) {
+  // У тихому режимі помилки не втрачаються, але успіх не дублюється окремим повідомленням
+  const say = (c, t) => {
+    const p = send(c, t);
+    return quiet ? p.then(() => ({ ok: false })) : p;
+  };
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   const sk = msg.sticker;
   const isEmojiPack = st.kind === "emoji";
 
   if (sk.type === "mask") {
-    return send(chatId, "Маскові наліпки бот не підтримує 🙂");
+    return say(chatId, "Маскові наліпки бот не підтримує 🙂");
   }
   const isCustomEmoji = sk.type === "custom_emoji";
   if (!isEmojiPack && isCustomEmoji) {
-    return send(
+    return say(
       chatId,
       "Це кастомне емоджі, а зараз створюється набір наліпок. Для емоджі створи окремий набір: /newemoji"
     );
@@ -582,7 +596,7 @@ async function importSticker(msg, st) {
         : format === "static"
         ? "Це нерухоме, а набір анімований."
         : "Це анімоване, а набір для нерухомих.";
-    return send(chatId, `${why}\n${hint}`);
+    return say(chatId, `${why}\n${hint}`);
   }
 
   try {
@@ -595,7 +609,7 @@ async function importSticker(msg, st) {
 
     if (!direct) {
       if (format === "animated") {
-        return send(
+        return say(
           chatId,
           "Анімовані (TGS) наліпки не можна перетворити на емоджі. Надішли відео чи GIF або готове кастомне емоджі."
         );
@@ -617,15 +631,17 @@ async function importSticker(msg, st) {
 
     const result = await uploadToSet(userId, st, source, sk.emoji || "😀", fmt);
     if (!result.ok) {
-      return send(chatId, `Не вийшло 😕\nПомилка Telegram: ${result.description}`);
+      return say(chatId, `Не вийшло 😕\nПомилка Telegram: ${result.description}`);
     }
-    return send(
+    await recordCreated(result, st, userId);
+    if (quiet) return { ok: true, added: true };
+    return say(
       chatId,
       `${isEmojiPack ? "Емоджі" : "Наліпку"} додано ✅\n${setLink(st)}\n\nНадсилай ще або натисни /done, щоб завершити.`
     );
   } catch (e) {
     console.error(e);
-    return send(chatId, `Не вийшло 😕\n${e.message}`);
+    return say(chatId, `Не вийшло 😕\n${e.message}`);
   }
 }
 
@@ -673,6 +689,7 @@ async function handleMedia(msg, st) {
     if (!result.ok) {
       return send(chatId, `Не вийшло 😕\nПомилка Telegram: ${result.description}`);
     }
+    await recordCreated(result, st, userId);
     return send(
       chatId,
       `Готово! ✅\n${setLink(st)}\n\nНадсилай ще або натисни /done, щоб завершити.`
@@ -683,29 +700,47 @@ async function handleMedia(msg, st) {
   }
 }
 
-// ---------- Головна логіка ----------
-function packKeyboard(ts) {
-  return {
-    inline_keyboard: [
-      [
-        { text: "➕ Додати", callback_data: `pa:${ts}` },
-        { text: "✏️ Перейменувати", callback_data: `pr:${ts}` },
-      ],
-      [
-        { text: "➖ Видалити елемент", callback_data: `px:${ts}` },
-        { text: "🗑 Видалити набір", callback_data: `pd:${ts}` },
-      ],
-      [{ text: "⬅️ До списку", callback_data: "my:list" }],
-    ],
-  };
+// ---------- Кастомні емоджі, надіслані текстом ----------
+// Коли людина надсилає кастомне емоджі як звичайне повідомлення, Telegram не показує
+// його як наліпку, а лише вкладає в текст позначку. За нею знаходимо справжнє емоджі та його набір.
+async function resolveCustomEmoji(msg) {
+  if (msg.sticker || !Array.isArray(msg.entities)) return [];
+  const ids = [
+    ...new Set(
+      msg.entities
+        .filter((e) => e.type === "custom_emoji" && e.custom_emoji_id)
+        .map((e) => e.custom_emoji_id)
+    ),
+  ].slice(0, 20);
+  if (!ids.length) return [];
+  const r = await tg("getCustomEmojiStickers", { custom_emoji_ids: ids });
+  if (!r.ok || !Array.isArray(r.result)) return [];
+  return ids
+    .map((id) => r.result.find((s) => s.custom_emoji_id === id))
+    .filter(Boolean);
 }
 
+// Кілька емоджі в одному повідомленні додаємо в набір усі разом
+async function importMany(msg, st, list) {
+  const chatId = msg.chat.id;
+  let added = 0;
+  for (const sk of list) {
+    const r = await importSticker({ ...msg, sticker: sk }, st, true);
+    if (r && r.ok === true && r.added) added++;
+  }
+  return send(
+    chatId,
+    `Додано ${added} із ${list.length} ✅\n${setLink(st)}\n\nНадсилай ще або натисни /done, щоб завершити.`
+  );
+}
+
+// ---------- Головна логіка ----------
 async function showMyPacks(chatId, userId) {
   const rows = await listPacks(userId);
   if (rows === null) {
     return send(
       chatId,
-      "Не вдалося прочитати список 😕 Перевір, чи створена таблиця packs у Supabase."
+      "Не вдалося прочитати список 😕 Спробуй трохи пізніше."
     );
   }
 
@@ -729,95 +764,47 @@ async function showMyPacks(chatId, userId) {
   }
 
   if (!alive.length) {
-    return send(
-      chatId,
-      "У тебе ще немає наборів, створених через цього бота.",
-      MAIN_MENU
-    );
+    return send(chatId, "У тебе ще немає наборів, створених через цього бота.", MAIN_MENU);
   }
 
-  const lines = alive.map((c, i) => {
-    const label = LABELS[`${c.row.kind}:${c.row.variant}`] || "";
-    return `${i + 1}. ${c.set.title} — ${c.set.stickers.length} шт.${label ? " · " + label : ""}`;
-  });
+  const lines = alive.map(
+    (c, i) => `${i + 1}. ${c.set.title}: ${c.set.stickers.length} шт.`
+  );
   const keyboard = {
     inline_keyboard: alive.map((c, i) => [
       {
         text: `${i + 1}. ${(c.set.title || "").slice(0, 30)}`,
-        callback_data: `pm:${tsOf(c.row.pack_name)}`,
+        callback_data: `pa:${tsOf(c.row.pack_name)}`,
       },
     ]),
   };
-  return send(chatId, "📚 Твої набори:\n\n" + lines.join("\n") + "\n\nОбери набір, щоб ним керувати.", keyboard);
+  return send(
+    chatId,
+    "📚 Твої набори:\n\n" + lines.join("\n") + "\n\nОбери набір, щоб додати в нього ще.",
+    keyboard
+  );
 }
 
-async function packAction(action, ts, chatId, userId) {
+// Відкриває наявний набір для додавання
+async function openPack(ts, chatId, userId) {
   const name = makePackName(ts, userId);
   const row = await getPackRow(userId, name);
   if (!row) return send(chatId, "Набір не знайдено 🤷 Відкрий /mypacks ще раз.");
-  const link = setLink({ kind: row.kind, pack_name: name });
-
-  if (action === "pm") {
-    const r = await tg("getStickerSet", { name });
-    if (!r.ok) return send(chatId, "Цього набору вже немає в Telegram.");
-    return send(
-      chatId,
-      `«${r.result.title}» — ${r.result.stickers.length} шт.\n${link}`,
-      packKeyboard(ts)
-    );
-  }
-
-  if (action === "pa") {
-    const variant = row.variant || "mixed";
-    await saveState(userId, {
-      kind: row.kind,
-      variant,
-      title: row.title,
-      pack_name: name,
-      step: "ready",
-    });
-    return send(
-      chatId,
-      `Додаємо в «${row.title}» ✅\n\n` +
-        (WHAT_TO_SEND[`${row.kind}:${variant}`] ||
-          "Надсилай файли або пересилай готові наліпки.") +
-        "\n\nЩоб закінчити, натисни /done."
-    );
-  }
-
-  if (action === "pr") {
-    await saveState(userId, { kind: row.kind, title: row.title, pack_name: name, step: "rename" });
-    return send(chatId, `Напиши нову назву для «${row.title}» (до 64 символів).`);
-  }
-
-  if (action === "px") {
-    await saveState(userId, { kind: row.kind, title: row.title, pack_name: name, step: "remove" });
-    return send(
-      chatId,
-      `Перешли мені наліпку (або емоджі) з набору «${row.title}», яку треба видалити.\nЩоб закінчити, натисни /done.`
-    );
-  }
-
-  if (action === "pd") {
-    return send(chatId, `Точно видалити набір «${row.title}»? Це незворотно.`, {
-      inline_keyboard: [
-        [
-          { text: "Так, видалити", callback_data: `pdy:${ts}` },
-          { text: "Скасувати", callback_data: `pm:${ts}` },
-        ],
-      ],
-    });
-  }
-
-  if (action === "pdy") {
-    const res = await tg("deleteStickerSet", { name });
-    if (!res.ok) {
-      return send(chatId, `Не вийшло 😕\nПомилка Telegram: ${res.description}`);
-    }
-    await deletePackRow(name);
-    await saveState(userId, { step: null, pack_name: null });
-    return send(chatId, "Набір видалено 🗑", MAIN_MENU);
-  }
+  const variant = row.variant || "mixed";
+  await saveState(userId, {
+    kind: row.kind,
+    variant,
+    title: row.title,
+    pack_name: name,
+    step: "ready",
+  });
+  return send(
+    chatId,
+    `Додаємо в «${row.title}» ✅\n${setLink({ kind: row.kind, pack_name: name })}\n\n` +
+      (WHAT_TO_SEND[`${row.kind}:${variant}`] ||
+        "Надсилай файли або пересилай готові наліпки.") +
+      "\n\nЩоб закінчити, натисни /done."
+  );
 }
 
 async function startClone(chatId, userId) {
@@ -833,17 +820,19 @@ async function startClone(chatId, userId) {
 
 // Копіює весь набір в новий, який належить боту
 async function cloneSet(msg, st) {
-  const chatId = msg.chat.id;
-  const userId = msg.from.id;
   const sk = msg.sticker;
-
   if (!sk.set_name) {
     return send(
-      chatId,
+      msg.chat.id,
       "Ця наліпка не належить жодному набору. Надішли наліпку з набору, який хочеш скопіювати."
     );
   }
-  const srcRes = await tg("getStickerSet", { name: sk.set_name });
+  return cloneByName(msg.chat.id, msg.from.id, sk.set_name);
+}
+
+// opts.fresh: завжди нова копія; opts.suffix: приписка до назви. Повертає { complete, name }
+async function cloneByName(chatId, userId, setName, opts = {}) {
+  const srcRes = await tg("getStickerSet", { name: setName });
   if (!srcRes.ok) {
     return send(chatId, `Не вдалося відкрити набір 😕\n${srcRes.description}`);
   }
@@ -865,7 +854,7 @@ async function cloneSet(msg, st) {
   let name = null;
   let title = null;
   let i = 0;
-  const prev = await findCloneRow(userId, src.name);
+  const prev = opts.fresh ? null : await findCloneRow(userId, src.name);
   if (prev) {
     const cur = await tg("getStickerSet", { name: prev.pack_name });
     if (cur.ok) {
@@ -888,7 +877,7 @@ async function cloneSet(msg, st) {
 
   if (!name) {
     name = makePackName(Date.now().toString(36), userId);
-    title = `${src.title} (копія)`.slice(0, 64);
+    title = `${src.title} (${opts.suffix || "копія"})`.slice(0, 64);
     const body = {
       user_id: userId,
       name,
@@ -923,20 +912,28 @@ async function cloneSet(msg, st) {
 
   const link = setLink({ kind, pack_name: name });
   if (i < items.length) {
-    return send(
+    await send(
       chatId,
       `Скопійовано ${i - failed} із ${items.length}, а далі не вистачило часу.\n${link}\n\n` +
-        "Надішли наліпку з того ж набору ще раз, щоб продовжити."
+        (opts.fresh
+          ? "Набір завеликий для одного разу, тому копія неповна."
+          : "Надішли наліпку з того ж набору ще раз, щоб продовжити.")
     );
+    return { complete: false, name };
   }
 
-  await saveState(userId, { kind, variant: "mixed", title, pack_name: name, step: "ready" });
-  return send(
+  if (!opts.fresh) {
+    await saveState(userId, { kind, variant: "mixed", title, pack_name: name, step: "ready" });
+  }
+  await send(
     chatId,
     `Готово! ✅ Скопійовано ${items.length - failed} із ${items.length}.\n${link}\n\n` +
-      "Тепер можна додавати сюди нові наліпки або керувати набором через /mypacks." +
+      (opts.fresh
+        ? "Це окремий набір-копія, його видно в /mypacks."
+        : "Тепер можна додавати сюди нові наліпки або керувати набором через /mypacks.") +
       (failed ? `\n(${failed} не вдалося скопіювати)` : "")
   );
+  return { complete: failed === 0, name };
 }
 
 async function handleCallback(cq) {
@@ -947,9 +944,7 @@ async function handleCallback(cq) {
 
   if (a === "my") return showMyPacks(chatId, userId);
   if (a === "cl") return startClone(chatId, userId);
-  if (["pm", "pa", "pr", "px", "pd", "pdy"].includes(a)) {
-    return packAction(a, kind, chatId, userId);
-  }
+  if (a === "pa") return openPack(kind, chatId, userId);
 
   if (a === "new") {
     if (kind === "sticker") return beginPack(chatId, userId, "sticker", "mixed");
@@ -1049,6 +1044,10 @@ async function handleUpdate(update) {
     return send(chatId, "Не знаю такої команди. Спробуй /help");
   }
 
+  // Кастомні емоджі, надіслані текстом, перетворюємо на наліпки (щоб знати їхній набір)
+  const customEmoji = await resolveCustomEmoji(msg);
+  if (customEmoji.length) msg.sticker = customEmoji[0];
+
   const st = await getState(userId);
 
   // Очікуємо назву набору
@@ -1061,13 +1060,6 @@ async function handleUpdate(update) {
     }
     const packName = makePackName(Date.now().toString(36), userId);
     await saveState(userId, { title: text, pack_name: packName, step: "ready" });
-    await recordPack({
-      pack_name: packName,
-      user_id: userId,
-      title: text,
-      kind: st.kind,
-      variant: st.variant,
-    });
     return send(
       chatId,
       `Назва: «${text}» ✅\n\n${WHAT_TO_SEND[`${st.kind}:${st.variant}`]}\n\n` +
@@ -1076,40 +1068,6 @@ async function handleUpdate(update) {
           ? "\n\nМожна також переслати мені готові наліпки з інших наборів, і я додам їх сюди."
           : "\n\nМожна також переслати готові кастомні емоджі, і я додам їх сюди.")
     );
-  }
-
-  // Перейменування набору
-  if (st.step === "rename") {
-    if (!text) return send(chatId, "Напиши нову назву текстом ✍️");
-    if (text.length > 64) {
-      return send(chatId, "Назва задовга, максимум 64 символи. Спробуй коротше.");
-    }
-    const res = await tg("setStickerSetTitle", { name: st.pack_name, title: text });
-    if (!res.ok) {
-      return send(chatId, `Не вийшло 😕\nПомилка Telegram: ${res.description}`);
-    }
-    await updatePackRow(st.pack_name, { title: text });
-    await saveState(userId, { step: null, title: text });
-    return send(chatId, `Готово ✅ Нова назва: «${text}»`, MAIN_MENU);
-  }
-
-  // Видалення елемента з набору
-  if (st.step === "remove") {
-    const sk = msg.sticker;
-    if (!sk) {
-      return send(
-        chatId,
-        "Перешли мені наліпку (або емоджі) з цього набору, яку треба видалити. Щоб закінчити, натисни /done."
-      );
-    }
-    if (sk.set_name !== st.pack_name) {
-      return send(chatId, "Ця наліпка з іншого набору. Перешли наліпку з вибраного набору.");
-    }
-    const res = await tg("deleteStickerFromSet", { sticker: sk.file_id });
-    if (!res.ok) {
-      return send(chatId, `Не вийшло 😕\nПомилка Telegram: ${res.description}`);
-    }
-    return send(chatId, "Видалено ✅ Пересилай ще або натисни /done.");
   }
 
   // Копіювання старого набору
@@ -1121,6 +1079,11 @@ async function handleUpdate(update) {
       );
     }
     return cloneSet(msg, st);
+  }
+
+  // Кілька кастомних емоджі в одному повідомленні додаємо всі
+  if (st.step === "ready" && customEmoji.length > 1 && st.kind && st.variant && st.pack_name) {
+    return importMany(msg, st, customEmoji);
   }
 
   // Готові приймати файли
