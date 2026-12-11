@@ -321,7 +321,7 @@ const HELP_TEXT =
   "/newsticker — створити стікер-пак (можна додавати картинки, відео, GIF і готові наліпки)\n" +
   "/newemoji — створити набір емоджі (адаптивні або звичайні)\n" +
   "/mypacks — мої набори (додати, видалити елемент, перейменувати, змінити емоджі й порядок, мініатюра, ключові слова, перемістити, копії, видалити)\n" +
-  "/clonepack — скопіювати старий набір (можна зробити кілька копій)\n" +
+  "/clonepack — скопіювати старий набір (щоразу нова копія з новим посиланням)\n" +
   "/extract — перетворити наліпку на файл (PNG, GIF, WEBM, TGS)\n" +
   "/setemoji 😎 — емоджі для всіх нових наліпок поточного набору\n" +
   "/done — завершити набір\n" +
@@ -824,7 +824,6 @@ async function importMany(msg, st, list) {
 
 // ---------- Головна логіка ----------
 const DONE_HINT = "Щоб закінчити, натисни /done.";
-const MAX_COPIES = 10;
 
 // ---------- Емоджі для всіх наліпок набору ----------
 // Зберігається в налаштуваннях користувача: opts.packEmoji[назва_набору] = ["😎", ...]
@@ -882,7 +881,7 @@ function packKeyboard(ts) {
       [{ text: "😎 Емоджі для всіх наліпок", callback_data: `pj:${ts}` }],
       [
         { text: "📦 Перемістити елемент", callback_data: `pv:${ts}` },
-        { text: "📑 Зробити копії", callback_data: `pb:${ts}` },
+        { text: "📑 Зробити копію", callback_data: `pb:${ts}` },
       ],
       [
         { text: "➖ Видалити елемент", callback_data: `px:${ts}` },
@@ -1084,29 +1083,19 @@ async function packExtra(action, ts, row, name, chatId, userId) {
     );
   }
   if (action === "pb") {
-    return askCopies(chatId, userId, name, null);
+    return startCopy(chatId, userId, { src: name, deleteAfter: null });
   }
   if (action === "pdb") {
     // Одна копія, після неї оригінал видаляється (лише якщо копія повна)
-    return startCopies(chatId, userId, 1, { src: name, deleteAfter: name });
+    return startCopy(chatId, userId, { src: name, deleteAfter: name });
   }
 }
 
-// ---------- Кілька копій набору ----------
-// Копіювання може тривати довше, ніж дозволяє один запит, тому прогрес
-// зберігається (opts.job) і його можна продовжити кнопкою.
-const COPIES_KB = {
-  inline_keyboard: [
-    [
-      { text: "1", callback_data: "cn:1" },
-      { text: "2", callback_data: "cn:2" },
-      { text: "3", callback_data: "cn:3" },
-    ],
-    [
-      { text: "5", callback_data: "cn:5" },
-      { text: "10", callback_data: "cn:10" },
-    ],
-  ],
+// ---------- Копіювання набору ----------
+// Кожне копіювання це один новий набір з новим унікальним посиланням.
+// Прогрес зберігається (opts.job), тому великий набір можна дозавершити кнопкою.
+const CONTINUE_KB = {
+  inline_keyboard: [[{ text: "▶️ Продовжити / дозаповнити", callback_data: "cj:go" }]],
 };
 
 async function startClone(chatId, userId) {
@@ -1114,9 +1103,8 @@ async function startClone(chatId, userId) {
   return send(
     chatId,
     "Надішли мені будь-яку наліпку (або кастомне емоджі) з набору, який хочеш скопіювати.\n\n" +
-      "Я зроблю його копію, яку зможу редагувати: додавати, видаляти, перейменовувати. " +
-      "Telegram не дозволяє ботам змінювати набори, створені не ними, тому потрібна копія. " +
-      "Користуйся цим для своїх наборів."
+      "Я зроблю його повну копію, яку зможу редагувати: додавати, видаляти, перейменовувати. " +
+      "Щоразу виходить новий набір з новим посиланням."
   );
 }
 
@@ -1128,28 +1116,7 @@ async function cloneSet(msg, st) {
       "Ця наліпка не належить жодному набору. Надішли наліпку з набору, який хочеш скопіювати."
     );
   }
-  return askCopies(msg.chat.id, msg.from.id, sk.set_name, null);
-}
-
-async function askCopies(chatId, userId, src, deleteAfter) {
-  const info = await tg("getStickerSet", { name: src });
-  if (!info.ok) {
-    return send(chatId, `Не вдалося відкрити набір 😕\n${info.description}`);
-  }
-  if (info.result.sticker_type === "mask") {
-    return send(chatId, "Маскові набори бот не підтримує 🙂");
-  }
-  const st = await getState(userId);
-  const o = parseOpts(st);
-  o.tmp = { src, deleteAfter: deleteAfter || null };
-  await saveState(userId, { step: "clone_count", opts: JSON.stringify(o) });
-  return send(
-    chatId,
-    `Набір «${info.result.title}» (${info.result.stickers.length} шт.).\n\n` +
-      `Скільки копій зробити? Натисни кнопку або напиши число від 1 до ${MAX_COPIES}.\n` +
-      "Кожна копія це окремий набір з власним посиланням.",
-    COPIES_KB
-  );
+  return startCopy(msg.chat.id, msg.from.id, { src: sk.set_name, deleteAfter: null });
 }
 
 async function saveJob(userId, job) {
@@ -1161,26 +1128,38 @@ async function saveJob(userId, job) {
   });
 }
 
-// Створює job із заданою кількістю копій і запускає його.
-// forced: { src, deleteAfter }, якщо набір уже відомий (резервна копія перед видаленням).
-async function startCopies(chatId, userId, total, forced) {
-  const st = await getState(userId);
-  const tmp = forced || (st.step === "clone_count" ? parseOpts(st).tmp : null);
-  if (!tmp || !tmp.src) {
-    return send(chatId, "Спершу обери набір для копіювання: /clonepack", MAIN_MENU);
-  }
-  const n = Math.max(1, Math.min(MAX_COPIES, total));
+// Нове копіювання: старе незавершене забувається
+async function startCopy(chatId, userId, tmp) {
   await saveJob(userId, {
     src: tmp.src,
-    total: n,
-    made: [],
-    cur: null,
-    curFailed: 0,
-    failed: 0,
+    name: null,
+    missing: [],
     deleteAfter: tmp.deleteAfter || null,
   });
   await saveState(userId, { step: null });
   return runCloneJob(chatId, userId);
+}
+
+// Додає одну наліпку; при ліміті Telegram чекає й пробує ще, поки є час
+async function addOne(userId, name, input, deadline) {
+  let last = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await tg("addStickerToSet", { user_id: userId, name, sticker: input });
+    if (r.ok) return { ok: true };
+    last = r;
+    const wait = r.parameters && r.parameters.retry_after;
+    if (r.error_code === 429 && wait) {
+      if (Date.now() + wait * 1000 > deadline) return { ok: false, retryLater: true, err: r.description };
+      await new Promise((ok) => setTimeout(ok, wait * 1000 + 300));
+      continue;
+    }
+    if (r.error_code >= 500 || !r.error_code) {
+      await new Promise((ok) => setTimeout(ok, 700));
+      continue;
+    }
+    break; // постійна помилка, повтор не допоможе
+  }
+  return { ok: false, err: (last && last.description) || "невідома помилка" };
 }
 
 async function runCloneJob(chatId, userId) {
@@ -1208,130 +1187,135 @@ async function runCloneJob(chatId, userId) {
     emoji_list: [x.emoji || "😀"],
   });
 
-  await send(
-    chatId,
-    job.made.length || job.cur
-      ? "⏳ Продовжую копіювання..."
-      : `⏳ Копіюю «${src.title}» (${items.length} шт.), копій: ${job.total}...`
-  );
-
-  const deadline = Date.now() + 55000;
-  let failedTotal = job.failed || 0;
+  const deadline = Date.now() + 58000;
+  const errors = [];
   let paused = false;
 
-  while (job.made.length < job.total) {
+  await send(
+    chatId,
+    job.name
+      ? "⏳ Продовжую копіювання..."
+      : `⏳ Копіюю «${src.title}» (${items.length} шт.)...`
+  );
+
+  // 1. Набір створюється відразу з перших 50 елементів (Telegram дозволяє до 50 за раз)
+  let name = job.name;
+  if (name) {
+    const cur = await tg("getStickerSet", { name });
+    if (!cur.ok) name = null; // копію встигли видалити, робимо нову
+  }
+  if (!name) {
+    job.missing = [];
+    name = makePackName(newTs(), userId);
+    const title = (src.title.slice(0, 64 - " (копія)".length) + " (копія)");
+    const first = items.slice(0, 50);
+    const body = {
+      user_id: userId,
+      name,
+      title,
+      stickers: first.map(toInput),
+      sticker_type: isEmoji ? "custom_emoji" : "regular",
+    };
+    if (isEmoji && items[0].needs_repainting) body.needs_repainting = true;
+    let created = await tg("createNewStickerSet", body);
+    if (!created.ok) {
+      // Якщо щось не прийняло пачку, пробуємо створити з одного й дододати решту по одному
+      body.stickers = [toInput(items[0])];
+      created = await tg("createNewStickerSet", body);
+      if (!created.ok) {
+        await saveJob(userId, null);
+        return send(chatId, `Не вийшло створити копію 😕\nПомилка Telegram: ${created.description}`);
+      }
+    }
+    await recordPack({
+      pack_name: name,
+      user_id: userId,
+      title,
+      kind,
+      variant: "mixed",
+      source_set: src.name,
+    });
+    job.name = name;
+    await saveJob(userId, job);
+  }
+
+  // 2. Скільки вже оброблено: те, що є в наборі, плюс те, що не вдалося
+  const have = await tg("getStickerSet", { name });
+  const size = have.ok ? have.result.stickers.length : 0;
+  let next = Math.min(items.length, size + (job.missing || []).length);
+
+  // 3. Додаємо решту по порядку
+  let sinceSave = 0;
+  for (; next < items.length; next++) {
     if (Date.now() > deadline) {
       paused = true;
       break;
     }
-    const n = job.made.length + 1;
-    let name = job.cur;
-    let i = 0;
-
-    if (name) {
-      // Копія вже почата: дивимось, скільки в ній є насправді
-      const cur = await tg("getStickerSet", { name });
-      if (cur.ok) {
-        i = Math.min(items.length, cur.result.stickers.length + (job.curFailed || 0));
-      } else {
-        name = null; // її встигли видалити посеред копіювання, робимо нову
-        job.cur = null;
-        job.curFailed = 0;
-      }
-    }
-
-    if (!name) {
-      // Завжди новий набір з новою унікальною назвою, тож старе посилання ніколи не повторюється
-      name = makePackName(newTs(), userId);
-      const tail = job.total > 1 ? ` (копія ${n})` : " (копія)";
-      const title = src.title.slice(0, 64 - tail.length) + tail;
-      const body = {
-        user_id: userId,
-        name,
-        title,
-        stickers: [toInput(items[0])],
-        sticker_type: isEmoji ? "custom_emoji" : "regular",
-      };
-      if (isEmoji && items[0].needs_repainting) body.needs_repainting = true;
-      const created = await tg("createNewStickerSet", body);
-      if (!created.ok) {
-        await saveJob(userId, null);
-        return send(
-          chatId,
-          `Не вийшло створити копію 😕\nПомилка Telegram: ${created.description}` +
-            (job.made.length ? `\n\nВже створено ${job.made.length}:\n` + job.made.map((x) => setLink({ kind, pack_name: x })).join("\n") : "")
-        );
-      }
-      await recordPack({
-        pack_name: name,
-        user_id: userId,
-        title,
-        kind,
-        variant: "mixed",
-        source_set: src.name,
-      });
-      job.cur = name;
-      job.curFailed = 0;
-      i = 1;
-      await saveJob(userId, job);
-    }
-
-    for (; i < items.length; i++) {
-      if (Date.now() > deadline) {
+    const r = await addOne(userId, name, toInput(items[next]), deadline);
+    if (!r.ok) {
+      if (r.retryLater) {
         paused = true;
         break;
       }
-      const r = await tg("addStickerToSet", { user_id: userId, name, sticker: toInput(items[i]) });
-      if (!r.ok) {
-        job.curFailed = (job.curFailed || 0) + 1;
-        failedTotal++;
-        console.error("clone add failed:", r.description);
-      }
+      job.missing.push(next);
+      errors.push(r.err);
+      console.error("clone add failed:", next, r.err);
     }
-    if (paused) break;
-
-    job.made.push(name);
-    job.cur = null;
-    job.curFailed = 0;
-    job.failed = failedTotal;
-    await saveJob(userId, job);
+    if (++sinceSave >= 25) {
+      sinceSave = 0;
+      await saveJob(userId, job);
+    }
   }
 
-  job.failed = failedTotal;
-  if (paused) {
+  // 4. Невдалі пробуємо ще раз, поки є час
+  if (!paused && job.missing.length) {
+    const still = [];
+    for (const idx of job.missing) {
+      if (Date.now() > deadline) {
+        still.push(idx);
+        continue;
+      }
+      const r = await addOne(userId, name, toInput(items[idx]), deadline);
+      if (!r.ok) {
+        still.push(idx);
+        errors.push(r.err);
+      }
+    }
+    job.missing = still;
+  }
+
+  const link = setLink({ kind, pack_name: name });
+  const total = (await tg("getStickerSet", { name }));
+  const count = total.ok ? total.result.stickers.length : "?";
+
+  if (paused || job.missing.length) {
     await saveJob(userId, job);
+    const reason = errors.length ? `\nПричина: ${errors[errors.length - 1]}` : "";
     return send(
       chatId,
-      `Зроблено ${job.made.length} із ${job.total} копій` +
-        (job.cur ? " (ще одна почата, але неповна)" : "") +
-        ".\nНе вистачило часу за один раз, натисни «Продовжити».",
-      { inline_keyboard: [[{ text: "▶️ Продовжити", callback_data: "cj:go" }]] }
+      `Скопійовано ${count} із ${items.length}.\n${link}\n\n` +
+        (paused
+          ? "Не вистачило часу за один раз. Натисни кнопку, і я допишу решту в ту саму копію."
+          : `Не вдалося додати ${job.missing.length} шт.${reason}\nНатисни кнопку, щоб спробувати дозаповнити їх у ту саму копію (нові наліпки опиняться в кінці набору).`),
+      CONTINUE_KB
     );
   }
 
   await saveJob(userId, null);
-  const links = job.made.map((nm, k) => `${k + 1}. ${setLink({ kind, pack_name: nm })}`).join("\n");
   let tail = "";
   if (job.deleteAfter) {
-    if (failedTotal === 0) {
-      const del = await tg("deleteStickerSet", { name: job.deleteAfter });
-      if (del.ok) {
-        await deletePackRow(job.deleteAfter);
-        await setPackEmoji(userId, job.deleteAfter, null);
-        tail = "\n\nОригінал видалено 🗑";
-      } else {
-        tail = `\n\nКопію створено, але видалити оригінал не вдалося: ${del.description}`;
-      }
+    const del = await tg("deleteStickerSet", { name: job.deleteAfter });
+    if (del.ok) {
+      await deletePackRow(job.deleteAfter);
+      await setPackEmoji(userId, job.deleteAfter, null);
+      tail = "\n\nОригінал видалено 🗑";
     } else {
-      tail = "\n\nКопія неповна, тому оригінал НЕ видалено.";
+      tail = `\n\nКопію створено, але видалити оригінал не вдалося: ${del.description}`;
     }
   }
   return send(
     chatId,
-    `Готово! ✅ Створено копій: ${job.made.length}\n${links}\n\n` +
-      "Усі вони є в /mypacks, їх можна редагувати." +
-      (failedTotal ? `\n(${failedTotal} елементів не вдалося скопіювати)` : "") +
-      tail,
+    `Готово! ✅ Скопійовано ${count} із ${items.length}.\n${link}\n\nЇї видно в /mypacks, там її можна редагувати.` + tail,
     MAIN_MENU
   );
 }
@@ -1662,7 +1646,6 @@ async function handleCallback(cq) {
   if (a === "ex") return startExtract(chatId, userId);
   if (a === "de") return skipDefEmoji(chatId, userId);
   if (a === "mt") return moveTo(kind, chatId, userId);
-  if (a === "cn") return startCopies(chatId, userId, parseInt(kind, 10) || 1, null);
   if (a === "cj") return runCloneJob(chatId, userId);
   if (["pm", "pa", "pr", "px", "pd", "pdy", "pe", "po", "pt", "pk", "pv", "pb", "pdb", "pj", "pjc", "pja", "pjn"].includes(a)) {
     return packAction(a, kind, chatId, userId);
@@ -1840,15 +1823,6 @@ async function handleUpdate(update) {
 
   // Видалення елементів з набору
   if (st.step === "remove") return removeFromPack(msg, st, customEmoji);
-
-  // Кількість копій (текстом)
-  if (st.step === "clone_count") {
-    const n = parseInt(text, 10);
-    if (!Number.isInteger(n) || n < 1 || n > MAX_COPIES) {
-      return send(chatId, `Напиши число від 1 до ${MAX_COPIES} або натисни кнопку.`, COPIES_KB);
-    }
-    return startCopies(chatId, userId, n, null);
-  }
 
   // Копіювання старого набору
   if (st.step === "clone") {
