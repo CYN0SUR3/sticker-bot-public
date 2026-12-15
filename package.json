@@ -1,9 +1,9 @@
 {
   "name": "sticker-bot",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "dependencies": {
     "ffmpeg-static": "^5.2.0",
-    "sharp": "^0.33.5"
+    "sharp": "^0.35.4"
   },
   "allowScripts": {
     "ffmpeg-static": true,
