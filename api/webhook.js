@@ -546,7 +546,7 @@ const EXTRA_COMMANDS = [];
 const EXTRA_HELP_UK = "";
 const EXTRA_HELP_EN = "";
 const ADMIN_HELP = () =>
-  L("\n\nКоманда адміністратора:\n/debug — перевірка бази", "\n\nAdmin command:\n/debug — database check");
+  L("\n\nКоманди адміністратора:\n/broadcast — написати всім користувачам\n/debug — перевірка бази", "\n\nAdmin commands:\n/broadcast — message all users\n/debug — database check");
 const getFx = () => null;
 async function handleGrid() {}
 
@@ -1313,6 +1313,162 @@ async function importMany(msg, st, list) {
       `Додано ${added} із ${list.length} ✅\n${setLink(st)}` + (lastErr && added < list.length ? `\nНе всі: ${lastErr}` : "") + `\n\n${moreHint()}`,
       `Added ${added} of ${list.length} ✅\n${setLink(st)}` + (lastErr && added < list.length ? `\nNot all: ${lastErr}` : "") + `\n\n${moreHint()}`
     )
+  );
+}
+
+
+// ---------- Розсилка всім користувачам (лише адміністратор) ----------
+const isAdminId = (id) => ADMIN_ID !== "" && String(id) === ADMIN_ID;
+
+// Скільки людей у базі (для попереднього перегляду)
+async function countUsers() {
+  try {
+    const r = await fetch(`${SB_URL}/rest/v1/pub_users?select=user_id&limit=1`, {
+      headers: { ...sbHeaders, Prefer: "count=exact" },
+    });
+    const n = Number((r.headers.get("content-range") || "").split("/")[1]);
+    return Number.isFinite(n) ? n : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function listUserIds(after, limit) {
+  const rows = await sbJson(
+    `pub_users?select=user_id&user_id=gt.${after}&order=user_id.asc&limit=${limit}`
+  );
+  return rows ? rows.map((r) => Number(r.user_id)) : null;
+}
+
+async function startBroadcast(chatId, userId) {
+  await saveState(userId, { step: "bc_wait" });
+  return send(
+    chatId,
+    L(
+      "📣 Розсилка\n\nНадішли повідомлення, яке отримають усі користувачі бота: текст, фото, відео чи що завгодно. Спершу я покажу, як воно виглядатиме.",
+      "📣 Broadcast\n\nSend the message every user of the bot will get: text, a photo, a video, anything. I'll show a preview first."
+    ),
+    { inline_keyboard: [btnCancel()] }
+  );
+}
+
+// Адміністратор надіслав повідомлення: показуємо перегляд і просимо підтвердити
+async function handleBroadcastMsg(msg, st) {
+  const chatId = msg.chat.id;
+  const userId = msg.from.id;
+  await setTmp(userId, { chat: chatId, msg: msg.message_id });
+  await saveState(userId, { step: "bc_confirm" });
+  const total = await countUsers();
+  await send(chatId, L("👇 Ось так це побачать люди:", "👇 This is what people will see:"));
+  await tg("copyMessage", { chat_id: chatId, from_chat_id: chatId, message_id: msg.message_id });
+  return send(
+    chatId,
+    L(
+      `Надіслати${total !== null ? ` ${total} користувачам` : " усім користувачам"}? Це не можна скасувати.`,
+      `Send it${total !== null ? ` to ${total} users` : " to all users"}? This can't be undone.`
+    ),
+    {
+      inline_keyboard: [
+        [{ text: L("✅ Надіслати всім", "✅ Send to everyone"), callback_data: "bc:go" }],
+        btnCancel(),
+      ],
+    }
+  );
+}
+
+async function handleBroadcastCb(cq, key) {
+  const chatId = cq.message.chat.id;
+  const userId = cq.from.id;
+  if (!isAdminId(userId)) return;
+  const st = await getState(userId);
+
+  if (key === "go") {
+    const tmp = parseOpts(st).tmp;
+    if (st.step !== "bc_confirm" || !tmp) {
+      return send(chatId, L("Спершу підготуй повідомлення: /broadcast", "Prepare a message first: /broadcast"));
+    }
+    const total = await countUsers();
+    await patchOpts(userId, (o) => {
+      o.bc = { chat: tmp.chat, msg: tmp.msg, after: 0, sent: 0, blocked: 0, failed: 0, total: total || 0 };
+      delete o.tmp;
+      return o;
+    });
+    await saveState(userId, { step: null });
+  }
+  return runBroadcast(chatId, userId);
+}
+
+async function runBroadcast(chatId, userId) {
+  const st = await getState(userId);
+  const job = parseOpts(st).bc;
+  if (!job) return send(chatId, L("Немає незавершеної розсилки.", "There's no unfinished broadcast."));
+
+  const deadline = Date.now() + 55000;
+  const pr = await progress(chatId, L("📣 Розсилаю…", "📣 Sending…"));
+  const doneCount = () => job.sent + job.blocked + job.failed;
+  let paused = false;
+  let saved = 0;
+
+  const save = () =>
+    patchOpts(userId, (o) => {
+      o.bc = job;
+      return o;
+    });
+
+  while (!paused) {
+    const ids = await listUserIds(job.after, 500);
+    if (ids === null) {
+      await save();
+      return pr.end(
+        L("Не вдалося прочитати список користувачів 😕 Натисни «Продовжити» трохи пізніше.", "Couldn't read the user list 😕 Tap “Continue” a bit later."),
+        { inline_keyboard: [[{ text: L("▶️ Продовжити", "▶️ Continue"), callback_data: "bc:resume" }]] }
+      );
+    }
+    if (!ids.length) break;
+    for (const id of ids) {
+      if (Date.now() > deadline) {
+        paused = true;
+        break;
+      }
+      const r = await tg("copyMessage", { chat_id: id, from_chat_id: job.chat, message_id: job.msg });
+      if (r.ok) {
+        job.sent++;
+      } else if (r.error_code === 429 && r.parameters && r.parameters.retry_after > 5) {
+        paused = true; // Telegram просить довго чекати: продовжимо пізніше
+        break;
+      } else if (/blocked|deactivated|chat not found|forbidden/i.test(r.description || "")) {
+        job.blocked++;
+      } else {
+        job.failed++;
+      }
+      job.after = id;
+      if (++saved % 50 === 0) await save();
+      await pr.set(doneCount(), Math.max(job.total, doneCount()));
+      await sleep(45); // близько 20 повідомлень за секунду, у межах лімітів Telegram
+    }
+  }
+
+  if (paused) {
+    await save();
+    return pr.end(
+      L(
+        `Надіслано ${job.sent}${job.total ? ` із ${job.total}` : ""}. Не вистачило часу за один раз, натисни «Продовжити».`,
+        `Sent ${job.sent}${job.total ? ` of ${job.total}` : ""}. Ran out of time in one go, tap “Continue”.`
+      ),
+      { inline_keyboard: [[{ text: L("▶️ Продовжити", "▶️ Continue"), callback_data: "bc:resume" }]] }
+    );
+  }
+
+  await patchOpts(userId, (o) => {
+    delete o.bc;
+    return o;
+  });
+  return pr.end(
+    L(
+      `Розсилку завершено ✅\nОтримали: ${job.sent}\nЗаблокували бота чи видалили акаунт: ${job.blocked}` + (job.failed ? `\nІнші помилки: ${job.failed}` : ""),
+      `Broadcast finished ✅\nDelivered: ${job.sent}\nBlocked the bot or deleted the account: ${job.blocked}` + (job.failed ? `\nOther errors: ${job.failed}` : "")
+    ),
+    mainMenu()
   );
 }
 
@@ -2482,7 +2638,7 @@ async function handleCallback(cq) {
     if (st.step !== "link") return;
     return acceptLink(chatId, userId, st, makePackName(newTs(), userId));
   }
-  
+  if (a === "bc") return handleBroadcastCb(cq, kind);
   if (["pm", "pa", "pr", "px", "pd", "pdy", "pe", "po", "pk", "pv", "pb", "pdb", "pj", "pjc", "pja", "pjn", "pc", "pcp", "pcu", "pcr"].includes(a)) {
     return packAction(a, kind, chatId, userId);
   }
@@ -2534,6 +2690,9 @@ async function handleUpdate(update) {
   
 
   await ensureCommands();
+
+  // Новий користувач потрапляє в базу одразу (це потрібно, зокрема, для розсилки)
+  if (!st0 || Object.keys(st0).length === 0) await saveState(userId, {});
 
   if (cq) return handleCallback(cq);
   if (!msg) return;
@@ -2592,7 +2751,10 @@ async function handleUpdate(update) {
       if (!isAdmin) return send(chatId, L("Ця команда лише для адміністратора.", "This command is for the admin only."));
       return send(chatId, await debugSupabase(userId));
     }
-    
+    if (cmd === "/broadcast") {
+      if (!isAdmin) return send(chatId, L("Ця команда лише для адміністратора.", "This command is for the admin only."));
+      return startBroadcast(chatId, userId);
+    }
     return send(chatId, L("Не знаю такої команди. Спробуй /help", "I don't know that command. Try /help"));
   }
 
@@ -2642,6 +2804,11 @@ async function handleUpdate(update) {
 
   // Видалення елементів
   if (st.step === "remove") return removeFromPack(msg, st, customEmoji);
+
+  if (st.step === "bc_wait") return handleBroadcastMsg(msg, st);
+  if (st.step === "bc_confirm") {
+    return send(chatId, L("Натисни кнопку під переглядом або /cancel.", "Use the button under the preview or press /cancel."));
+  }
 
   // Скарги
   if (st.step === "report" || st.step === "report_text") return handleReportStep(msg, st, text);
