@@ -1,9 +1,9 @@
 // =====================================================================
-// ПРИВАТНИЙ БОТ
-// Доступ мають лише адміністратор (ADMIN_ID) і люди, яких додано командою /adduser.
-// Таблиці в Supabase: users (з колонкою opts), packs, allowed_users.
+// ПУБЛІЧНИЙ БОТ
+// Доступ відкритий для всіх, без списку дозволених і без оплати.
+// Таблиці в Supabase: pub_users (з колонкою opts), pub_packs.
 // Українська й англійська (/lang), пакунки з власними посиланнями, обкладинка,
-// продовження пакунку, налаштування списку, скарги, ефекти (/effects), нарізка, /extract.
+// продовження пакунку, налаштування списку, скарги, копіювання за посиланням, /extract.
 // =====================================================================
 
 
@@ -372,7 +372,7 @@ async function getState(userId) {
   if (local && local.dirty) return local.data;
   try {
     const r = await netFetch(
-      `${SB_URL}/rest/v1/users?user_id=eq.${userId}&select=*`,
+      `${SB_URL}/rest/v1/pub_users?user_id=eq.${userId}&select=*`,
       { headers: sbHeaders }
     );
     const rows = await r.json();
@@ -394,7 +394,7 @@ async function saveState(userId, fields) {
   const data = { ...prev, ...fields };
   let ok = false;
   try {
-    const r = await netFetch(`${SB_URL}/rest/v1/users?on_conflict=user_id`, {
+    const r = await netFetch(`${SB_URL}/rest/v1/pub_users?on_conflict=user_id`, {
       method: "POST",
       headers: { ...sbHeaders, Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({ user_id: userId, ...fields }),
@@ -452,7 +452,7 @@ async function debugSupabase(userId) {
 
   try {
     const g = await netFetch(
-      `${SB_URL}/rest/v1/users?user_id=eq.${userId}&select=*`,
+      `${SB_URL}/rest/v1/pub_users?user_id=eq.${userId}&select=*`,
       { headers: sbHeaders }
     );
     lines.push(`Читання: ${g.status} ${(await g.text()).slice(0, 250)}`);
@@ -461,7 +461,7 @@ async function debugSupabase(userId) {
   }
 
   try {
-    const w = await netFetch(`${SB_URL}/rest/v1/users?on_conflict=user_id`, {
+    const w = await netFetch(`${SB_URL}/rest/v1/pub_users?on_conflict=user_id`, {
       method: "POST",
       headers: { ...sbHeaders, Prefer: "resolution=merge-duplicates" },
       body: JSON.stringify({ user_id: userId }),
@@ -471,7 +471,7 @@ async function debugSupabase(userId) {
     lines.push(`Запис: помилка з'єднання ${e.message}`);
   }
 
-  for (const t of ["users", "packs"]) {
+  for (const t of ["pub_users", "pub_packs"]) {
     try {
       const a = await netFetch(`${SB_URL}/rest/v1/${t}?select=*&limit=1`, { headers: sbHeaders });
       lines.push(`${t}: ${a.status} ${a.ok ? "ок" : (await a.text()).slice(0, 200)}`);
@@ -481,73 +481,6 @@ async function debugSupabase(userId) {
   }
 
   return lines.join("\n");
-}
-
-
-// ---------- Список дозволених користувачів ----------
-async function isAllowed(userId) {
-  try {
-    const r = await netFetch(
-      `${SB_URL}/rest/v1/allowed_users?user_id=eq.${userId}&select=user_id`,
-      { headers: sbHeaders }
-    );
-    const rows = await r.json();
-    if (!r.ok) {
-      console.error("allowed_users GET error:", r.status, JSON.stringify(rows));
-      return false;
-    }
-    return Array.isArray(rows) && rows.length > 0;
-  } catch (e) {
-    console.error("allowed_users GET exception:", e);
-    return false;
-  }
-}
-
-async function addAllowed(id) {
-  try {
-    const r = await netFetch(`${SB_URL}/rest/v1/allowed_users?on_conflict=user_id`, {
-      method: "POST",
-      headers: { ...sbHeaders, Prefer: "resolution=merge-duplicates" },
-      body: JSON.stringify({ user_id: Number(id) }),
-    });
-    if (r.ok) return { ok: true };
-    const t = await r.text();
-    console.error("allowed_users ADD error:", r.status, t);
-    return { ok: false, info: `${r.status} ${t.slice(0, 300)}` };
-  } catch (e) {
-    console.error("allowed_users ADD exception:", e);
-    return { ok: false, info: `помилка з'єднання: ${e.message}` };
-  }
-}
-
-async function removeAllowed(id) {
-  try {
-    const r = await netFetch(`${SB_URL}/rest/v1/allowed_users?user_id=eq.${Number(id)}`, {
-      method: "DELETE",
-      headers: sbHeaders,
-    });
-    if (r.ok) return { ok: true };
-    const t = await r.text();
-    console.error("allowed_users DEL error:", r.status, t);
-    return { ok: false, info: `${r.status} ${t.slice(0, 300)}` };
-  } catch (e) {
-    console.error("allowed_users DEL exception:", e);
-    return { ok: false, info: `помилка з'єднання: ${e.message}` };
-  }
-}
-
-async function listAllowed() {
-  try {
-    const r = await netFetch(
-      `${SB_URL}/rest/v1/allowed_users?select=user_id&order=added_at.asc`,
-      { headers: sbHeaders }
-    );
-    const rows = await r.json();
-    if (!r.ok || !Array.isArray(rows)) return null;
-    return rows.map((x) => x.user_id);
-  } catch (e) {
-    return null;
-  }
 }
 
 
@@ -583,7 +516,7 @@ async function sbJson(path, opts = {}) {
 }
 
 async function recordPack(row) {
-  const res = await sbJson("packs?on_conflict=pack_name", {
+  const res = await sbJson("pub_packs?on_conflict=pack_name", {
     method: "POST",
     headers: { ...sbHeaders, Prefer: "resolution=merge-duplicates" },
     body: JSON.stringify(row),
@@ -592,11 +525,11 @@ async function recordPack(row) {
 }
 
 const listPacks = (userId, limit = 50) =>
-  sbJson(`packs?user_id=eq.${userId}&select=*&order=created_at.desc&limit=${limit}`);
+  sbJson(`pub_packs?user_id=eq.${userId}&select=*&order=created_at.desc&limit=${limit}`);
 
 async function getPackRow(userId, name) {
   const rows = await sbJson(
-    `packs?user_id=eq.${userId}&pack_name=eq.${encodeURIComponent(name)}&select=*`
+    `pub_packs?user_id=eq.${userId}&pack_name=eq.${encodeURIComponent(name)}&select=*`
   );
   return (rows && rows[0]) || null;
 }
@@ -611,10 +544,10 @@ async function resolvePackName(userId, id) {
 }
 
 const deletePackRow = (name) =>
-  sbJson(`packs?pack_name=eq.${encodeURIComponent(name)}`, { method: "DELETE" });
+  sbJson(`pub_packs?pack_name=eq.${encodeURIComponent(name)}`, { method: "DELETE" });
 
 const updatePackRow = (name, fields) =>
-  sbJson(`packs?pack_name=eq.${encodeURIComponent(name)}`, {
+  sbJson(`pub_packs?pack_name=eq.${encodeURIComponent(name)}`, {
     method: "PATCH",
     body: JSON.stringify(fields),
   });
@@ -693,33 +626,21 @@ function linkProblem(c) {
 function mainMenu() {
   return {
     inline_keyboard: [
-      [
-        { text: L("🖼 Наліпки", "🖼 Stickers"), callback_data: "mn:sticker" },
-        { text: L("😀 Емоджі", "😀 Emoji"), callback_data: "mn:emoji" },
-      ],
+      [{ text: L("🖼 Створити пакунок стікерів", "🖼 Create a sticker pack"), callback_data: "new:sticker" }],
+      [{ text: L("😀 Створити пакунок емоджі", "😀 Create an emoji pack"), callback_data: "new:emoji" }],
       [{ text: L("📚 Мої пакунки", "📚 My packs"), callback_data: "my:list" }],
       [{ text: L("📥 Скопіювати пакунок", "📥 Copy a pack"), callback_data: "cl:start" }],
       [{ text: L("📤 Наліпка у файл", "📤 Sticker to file"), callback_data: "ex:start" }],
     ],
   };
 }
-const EXTRA_COMMANDS = [
-  ["effects", "Ефекти", "Effects"],
-  ["stickers", "Меню наліпок", "Stickers menu"],
-  ["emojis", "Меню емоджі", "Emoji menu"],
-];
-const EXTRA_HELP_UK =
-  "/effects — ефекти (окремо для наліпок і емоджі): обводка, фон, форма, обрізка, нарізка, швидкість\n" +
-  "/stickers, /emojis — меню з ефектами\n";
-const EXTRA_HELP_EN =
-  "/effects — effects (for stickers and emoji separately): outline, background, shape, crop, slicing, speed\n" +
-  "/stickers, /emojis — menus with effects\n";
+const EXTRA_COMMANDS = [];
+const EXTRA_HELP_UK = "";
+const EXTRA_HELP_EN = "";
 const ADMIN_HELP = () =>
-  L(
-    "\n\nКоманди адміністратора:\n/adduser 123456789 — дати доступ\n/removeuser 123456789 — забрати доступ\n/users — хто має доступ\n/debug — перевірка бази",
-    "\n\nAdmin commands:\n/adduser 123456789 — grant access\n/removeuser 123456789 — revoke access\n/users — who has access\n/debug — database check"
-  );
-const getFx = (st) => fxOf(st);
+  L("\n\nКоманди адміністратора:\n/stats — статистика\n/broadcast — розсилка, /scheduled — заплановані\n/ban, /unban, /banned — блокування\n/debug — перевірка бази", "\n\nAdmin commands:\n/stats — statistics\n/broadcast — send to users, /scheduled — scheduled ones\n/ban, /unban, /banned — banning\n/debug — database check");
+const getFx = () => null;
+async function handleGrid() {}
 
 // ---------- Кнопки і тексти ----------
 const btnCancel = () => [{ text: L("❌ Скасувати", "❌ Cancel"), callback_data: "cx:go" }];
@@ -860,8 +781,7 @@ function helpText(isAdmin) {
 
 
 // ---------- Обробка зображень ----------
-// mode: "auto" (як є), "alpha" (форма з прозорості), "luma" (видно темні пікселі)
-async function toAdaptive(buf, opts = {}) {
+async function toAdaptive(buf) {
   // Робимо з картинки білий силует: колір потім підставить сам Telegram
   const { data, info } = await sharp(buf)
     .resize(100, 100, { fit: "inside" })
@@ -869,26 +789,21 @@ async function toAdaptive(buf, opts = {}) {
     .raw()
     .toBuffer({ resolveWithObject: true });
 
-  let mode = opts.mode || "auto";
-  if (mode === "auto") {
-    let hasAlpha = false;
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i] < 250) {
-        hasAlpha = true;
-        break;
-      }
+  let hasAlpha = false;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 250) {
+      hasAlpha = true;
+      break;
     }
-    mode = hasAlpha ? "alpha" : "luma";
   }
 
   const out = Buffer.alloc(data.length);
   for (let i = 0; i < data.length; i += 4) {
     let alpha = data[i + 3];
-    if (mode === "luma") {
-      // Немає прозорості: видно темні пікселі (або світлі, якщо увімкнено інверсію)
+    if (!hasAlpha) {
+      // Немає прозорості: темні пікселі стають непрозорими
       const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      const k = Math.max(0, Math.min(255, opts.invert ? lum : 255 - lum));
-      alpha = Math.round((alpha * k) / 255);
+      alpha = Math.max(0, Math.min(255, Math.round(255 - lum)));
     }
     out[i] = 255;
     out[i + 1] = 255;
@@ -900,358 +815,6 @@ async function toAdaptive(buf, opts = {}) {
     raw: { width: info.width, height: info.height, channels: 4 },
   })
     .resize(100, 100, { fit: "contain", background: TRANSPARENT })
-    .png()
-    .toBuffer();
-}
-
-// ---------- Ефекти для картинок (прості піксельні перетворення) ----------
-const FX_DEFAULT = {
-  outline: false,
-  outlineColor: "white",
-  outlineWidth: "mid",
-  removeBg: false,
-  trim: false,
-  crop: "off",
-  shape: "none",
-  scale: 100,
-  speed: 1,
-  reverse: false,
-  start: 0,
-  chroma: false,
-  grid: "off",
-  invert: false,
-};
-
-// Налаштування ефектів окремо для наліпок (fxs) і емоджі (fxe)
-const fxOf = (st, kind) => {
-  const o = parseOpts(st);
-  const k = (kind || st.kind) === "emoji" ? "fxe" : "fxs";
-  return { ...FX_DEFAULT, ...(o[k] || o.fx || {}) };
-};
-
-const hasImageFx = (fx) =>
-  !!(fx.outline || fx.removeBg || fx.trim || fx.crop !== "off" || fx.shape !== "none" || (fx.scale && fx.scale < 100));
-
-async function hasTransparency(buf) {
-  const { data } = await sharp(buf)
-    .resize(64, 64, { fit: "inside" })
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  for (let i = 3; i < data.length; i += 4) {
-    if (data[i] < 250) return true;
-  }
-  return false;
-}
-
-function colorDist(d, i, r, g, b) {
-  const dr = d[i] - r;
-  const dg = d[i + 1] - g;
-  const db = d[i + 2] - b;
-  return Math.sqrt(dr * dr + dg * dg + db * db);
-}
-
-// Прибирає однотонний фон, який стикається з краєм картинки
-function removeSolidBackground(img, tol = 38) {
-  const { data, width: w, height: h } = img;
-  const cs = [0, (w - 1) * 4, (h - 1) * w * 4, ((h - 1) * w + (w - 1)) * 4];
-  let r = 0, g = 0, b = 0;
-  for (const c of cs) {
-    // кут уже прозорий: фон прибрано
-    if (data[c + 3] < 20) return img;
-    r += data[c];
-    g += data[c + 1];
-    b += data[c + 2];
-  }
-  r /= 4; g /= 4; b /= 4;
-  // кути мають бути одного кольору, інакше фон не однотонний
-  for (const c of cs) {
-    if (colorDist(data, c, r, g, b) > 40) return img;
-  }
-
-  const marked = new Uint8Array(w * h);
-  const stack = [];
-  const tryPush = (x, y) => {
-    const p = y * w + x;
-    if (marked[p]) return;
-    if (colorDist(data, p * 4, r, g, b) <= tol) {
-      marked[p] = 1;
-      stack.push(p);
-    }
-  };
-  for (let x = 0; x < w; x++) { tryPush(x, 0); tryPush(x, h - 1); }
-  for (let y = 0; y < h; y++) { tryPush(0, y); tryPush(w - 1, y); }
-  while (stack.length) {
-    const p = stack.pop();
-    const x = p % w;
-    const y = (p - x) / w;
-    if (x > 0) tryPush(x - 1, y);
-    if (x < w - 1) tryPush(x + 1, y);
-    if (y > 0) tryPush(x, y - 1);
-    if (y < h - 1) tryPush(x, y + 1);
-  }
-
-  const out = Buffer.from(data);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      if (marked[p]) {
-        out[p * 4 + 3] = 0;
-        continue;
-      }
-      // м'який край: пікселі поруч із прибраним фоном стають напівпрозорими
-      let near = false;
-      for (let dy = -1; dy <= 1 && !near; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx, yy = y + dy;
-          if (xx >= 0 && yy >= 0 && xx < w && yy < h && marked[yy * w + xx]) {
-            near = true;
-            break;
-          }
-        }
-      }
-      if (near) {
-        const d = colorDist(data, p * 4, r, g, b);
-        const k = Math.max(0, Math.min(1, (d - tol) / tol));
-        out[p * 4 + 3] = Math.round(data[p * 4 + 3] * k);
-      }
-    }
-  }
-  return { data: out, width: w, height: h };
-}
-
-// Обрізає прозорі краї
-function trimTransparent(img, thr = 10) {
-  const { data, width: w, height: h } = img;
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (data[(y * w + x) * 4 + 3] > thr) {
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-      }
-    }
-  }
-  if (x1 < 0) return img;
-  const nw = x1 - x0 + 1;
-  const nh = y1 - y0 + 1;
-  if (nw === w && nh === h) return img;
-  const out = Buffer.alloc(nw * nh * 4);
-  for (let y = 0; y < nh; y++) {
-    data.copy(out, y * nw * 4, ((y0 + y) * w + x0) * 4, ((y0 + y) * w + x0 + nw) * 4);
-  }
-  return { data: out, width: nw, height: nh };
-}
-
-// Квадратна обрізка по центру
-function squareCrop(img) {
-  const { data, width: w, height: h } = img;
-  const s = Math.min(w, h);
-  if (w === h) return img;
-  const ox = Math.floor((w - s) / 2);
-  const oy = Math.floor((h - s) / 2);
-  const out = Buffer.alloc(s * s * 4);
-  for (let y = 0; y < s; y++) {
-    data.copy(out, y * s * 4, ((oy + y) * w + ox) * 4, ((oy + y) * w + ox + s) * 4);
-  }
-  return { data: out, width: s, height: s };
-}
-
-// ---------- Фігури (u, v від -1 до 1) ----------
-function pointInPolygon(poly, u, v) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i];
-    const [xj, yj] = poly[j];
-    if (yi > v !== yj > v && u < ((xj - xi) * (v - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-const STAR_POLY = Array.from({ length: 10 }, (_, k) => {
-  const a = -Math.PI / 2 + (k * Math.PI) / 5;
-  const r = k % 2 === 0 ? 1 : 0.42;
-  return [r * Math.cos(a), r * Math.sin(a)];
-});
-const HEX_POLY = Array.from({ length: 6 }, (_, k) => {
-  const a = -Math.PI / 2 + (k * Math.PI) / 3;
-  return [Math.cos(a), Math.sin(a)];
-});
-
-const heartIn = (x, y) => (x * x + y * y - 1) ** 3 - x * x * y ** 3 <= 0;
-// Розміри серця рахуємо один раз, щоб воно заповнювало квадрат
-const HEART = (() => {
-  let x0 = 9, x1 = -9, y0 = 9, y1 = -9;
-  for (let x = -2; x <= 2; x += 0.01) {
-    for (let y = -2; y <= 2; y += 0.01) {
-      if (heartIn(x, y)) {
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-      }
-    }
-  }
-  return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.max(x1 - x0, y1 - y0) / 2 };
-})();
-
-const SHAPE_TEST = {
-  circle: (u, v) => u * u + v * v <= 1,
-  diamond: (u, v) => Math.abs(u) + Math.abs(v) <= 1,
-  heart: (u, v) => heartIn(u * HEART.s + HEART.cx, HEART.cy - v * HEART.s),
-  star: (u, v) => pointInPolygon(STAR_POLY, u, v),
-  hexagon: (u, v) => pointInPolygon(HEX_POLY, u, v),
-};
-
-// Накладає форму на картинку (для всіх, крім заокруглення, картинка має бути квадратною)
-function applyShapeMask(img, shape) {
-  const { data, width: w, height: h } = img;
-  const out = Buffer.from(data);
-
-  if (shape === "rounded") {
-    const rad = Math.max(2, Math.round(Math.min(w, h) * 0.2));
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const dx = Math.max(rad - x - 0.5, x + 0.5 - (w - rad), 0);
-        const dy = Math.max(rad - y - 0.5, y + 0.5 - (h - rad), 0);
-        const cover = Math.max(0, Math.min(1, rad - Math.sqrt(dx * dx + dy * dy) + 0.5));
-        if (cover < 1) out[(y * w + x) * 4 + 3] = Math.round(out[(y * w + x) * 4 + 3] * cover);
-      }
-    }
-    return { data: out, width: w, height: h };
-  }
-
-  const test = SHAPE_TEST[shape];
-  if (!test) return img;
-  const S = 3; // згладжування країв: 3×3 точки на піксель
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let hit = 0;
-      for (let sy = 0; sy < S; sy++) {
-        for (let sx = 0; sx < S; sx++) {
-          const u = ((x + (sx + 0.5) / S) / w) * 2 - 1;
-          const v = ((y + (sy + 0.5) / S) / h) * 2 - 1;
-          if (test(u, v)) hit++;
-        }
-      }
-      if (hit < S * S) {
-        const i = (y * w + x) * 4;
-        out[i + 3] = Math.round((out[i + 3] * hit) / (S * S));
-      }
-    }
-  }
-  return { data: out, width: w, height: h };
-}
-
-const OUTLINE_COLORS = {
-  white: [255, 255, 255],
-  black: [0, 0, 0],
-  pink: [255, 105, 180],
-  blue: [30, 144, 255],
-  purple: [148, 0, 211],
-  red: [230, 30, 50],
-  yellow: [255, 214, 10],
-  green: [50, 205, 50],
-};
-const OUTLINE_PAD = {
-  sticker: { thin: 6, mid: 10, thick: 16 },
-  emoji: { thin: 2, mid: 3, thick: 5 },
-};
-
-// Кольорова обводка навколо силуету
-function addOutline(img, radius, color = [255, 255, 255]) {
-  const { data, width: w, height: h } = img;
-  const offs = [];
-  for (let dy = -radius; dy <= radius; dy++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      if (dx * dx + dy * dy <= radius * radius) offs.push([dx, dy]);
-    }
-  }
-  const out = Buffer.from(data);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      const a = data[i + 3];
-      if (a === 255) continue;
-      let oa = 0;
-      for (const [dx, dy] of offs) {
-        const xx = x + dx, yy = y + dy;
-        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-        const na = data[(yy * w + xx) * 4 + 3];
-        if (na > oa) {
-          oa = na;
-          if (oa === 255) break;
-        }
-      }
-      if (oa <= a) continue;
-      // оригінал поверх шару обводки
-      const A = a + oa * (1 - a / 255);
-      for (let c = 0; c < 3; c++) {
-        out[i + c] = Math.round((data[i + c] * a + color[c] * oa * (1 - a / 255)) / A);
-      }
-      out[i + 3] = Math.round(A);
-    }
-  }
-  return { data: out, width: w, height: h };
-}
-
-async function resizeRaw(img, w, h) {
-  const { data, info } = await sharp(img.data, {
-    raw: { width: img.width, height: img.height, channels: 4 },
-  })
-    .resize(w, h, { fit: "fill" })
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  return { data, width: info.width, height: info.height };
-}
-
-function placeCentered(img, T) {
-  const canvas = Buffer.alloc(T * T * 4);
-  const ox = Math.floor((T - img.width) / 2);
-  const oy = Math.floor((T - img.height) / 2);
-  for (let y = 0; y < img.height; y++) {
-    img.data.copy(canvas, ((oy + y) * T + ox) * 4, y * img.width * 4, (y + 1) * img.width * 4);
-  }
-  return { data: canvas, width: T, height: T };
-}
-
-// target: 512 для наліпок, 100 для емоджі. Повертає PNG
-async function processImageFx(buf, target, fx, isEmoji) {
-  const { data, info } = await sharp(buf)
-    .rotate()
-    .resize(1024, 1024, { fit: "inside", withoutEnlargement: true })
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  let img = { data, width: info.width, height: info.height };
-
-  if (fx.removeBg) img = removeSolidBackground(img);
-  const crop = fx.crop === "off" && fx.trim ? "trim" : fx.crop;
-  if (crop === "trim" || fx.removeBg) img = trimTransparent(img);
-  const shape = fx.shape || "none";
-  const rectShape = shape === "none" || shape === "rounded";
-  if (crop === "square" || !rectShape) img = squareCrop(img);
-
-  const pad = fx.outline ? OUTLINE_PAD[isEmoji ? "emoji" : "sticker"][fx.outlineWidth || "mid"] : 0;
-  const scalePct = fx.scale || 100;
-  const box = Math.max(4, Math.round(((target - 2 * pad) * scalePct) / 100));
-  const scale = Math.min(box / img.width, box / img.height);
-  const nw = Math.max(1, Math.round(img.width * scale));
-  const nh = Math.max(1, Math.round(img.height * scale));
-  img = await resizeRaw(img, nw, nh);
-
-  if (shape !== "none") img = applyShapeMask(img, shape);
-  if (fx.outline || scalePct < 100 || isEmoji) img = placeCentered(img, target);
-  if (fx.outline) {
-    img = addOutline(img, Math.max(1, pad - 1), OUTLINE_COLORS[fx.outlineColor] || OUTLINE_COLORS.white);
-  }
-
-  return sharp(img.data, {
-    raw: { width: img.width, height: img.height, channels: 4 },
-  })
     .png()
     .toBuffer();
 }
@@ -1297,30 +860,21 @@ async function videoHasAlpha(ff, input, decoderArgs) {
 }
 
 // adaptive = true: перетворюємо відео на білий силует, колір підставить Telegram
-// fx: { speed, reverse, start, chroma }, extra: { crop: {cols, rows, c, r}, maxBytes }
-async function toWebm(buf, isEmoji, adaptive = false, fx = {}, extra = {}) {
+async function toWebm(buf, isEmoji, adaptive = false, extra = {}) {
   const ff = getFfmpeg();
   const id = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const input = path.join("/tmp", `in_${id}`);
   const output = path.join("/tmp", `out_${id}.webm`);
   fs.writeFileSync(input, buf);
-
-  const speed = fx.speed || 1;
-  const reverse = !!fx.reverse;
-  let start = fx.start || 0;
-  const chroma = !!fx.chroma;
-  const crop = extra.crop;
   const maxBytes = extra.maxBytes || 256 * 1024;
-  // Скільки секунд вхідного відео читаємо, щоб вийшло 3 секунди результату
-  const readSeconds = Math.min(reverse ? 6 : 12, 3 * speed);
 
   // WEBM з прозорістю треба читати декодером libvpx
   let decoderArgs = buf.subarray(0, 4).equals(WEBM_MAGIC) ? ["-c:v", "libvpx-vp9"] : [];
 
   let silhouette = "";
   if (adaptive) {
-    let hasAlpha = chroma ? true : await videoHasAlpha(ff, input, decoderArgs);
-    if (!chroma && hasAlpha === null && decoderArgs.length) {
+    let hasAlpha = await videoHasAlpha(ff, input, decoderArgs);
+    if (hasAlpha === null && decoderArgs.length) {
       decoderArgs = [];
       hasAlpha = await videoHasAlpha(ff, input, decoderArgs);
     }
@@ -1334,7 +888,7 @@ async function toWebm(buf, isEmoji, adaptive = false, fx = {}, extra = {}) {
     ? "scale=100:100:force_original_aspect_ratio=decrease,pad=100:100:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
     : "scale='if(gt(iw,ih),512,-2)':'if(gt(iw,ih),-2,512)'";
 
-  // Пробуємо від кращої якості до більш стиснутої, поки не влізе в ліміт
+  // Пробуємо від кращої якості до більш стиснутої, поки не влізе в 256 КБ
   const attempts =
     maxBytes < 100 * 1024
       ? [
@@ -1350,64 +904,35 @@ async function toWebm(buf, isEmoji, adaptive = false, fx = {}, extra = {}) {
           { crf: 58, fps: 20 },
         ];
 
-  const buildArgs = (a, dec, ss) => {
-    const pre = [];
-    if (reverse) pre.push("reverse");
-    if (speed !== 1) pre.push(`setpts=PTS/${speed}`);
-    pre.push(`fps=${a.fps}`);
-    if (crop) {
-      pre.push(
-        `crop=iw/${crop.cols}:ih/${crop.rows}:iw/${crop.cols}*${crop.c}:ih/${crop.rows}*${crop.r}`
-      );
-    }
-    if (chroma) pre.push("chromakey=color=0x00ff00:similarity=0.28:blend=0.08");
-    return [
-      "-y",
-      ...(ss > 0 ? ["-ss", String(ss)] : []),
-      "-t", String(readSeconds),
-      ...dec,
-      "-i", input,
-      "-t", "3",
-      "-an",
-      "-vf", `${pre.join(",")},format=rgba,${silhouette}${size}`,
-      "-c:v", "libvpx-vp9",
-      "-pix_fmt", "yuva420p",
-      "-b:v", "0",
-      "-crf", String(a.crf),
-      "-auto-alt-ref", "0",
-      "-row-mt", "1",
-      "-deadline", "good",
-      "-cpu-used", "5",
-      output,
-    ];
-  };
+  const buildArgs = (a, dec) => [
+    "-y",
+    ...dec,
+    "-i", input,
+    "-t", "3",
+    "-an",
+    "-vf", `fps=${a.fps},format=rgba,${silhouette}${size}`,
+    "-c:v", "libvpx-vp9",
+    "-pix_fmt", "yuva420p",
+    "-b:v", "0",
+    "-crf", String(a.crf),
+    "-auto-alt-ref", "0",
+    "-row-mt", "1",
+    "-deadline", "good",
+    "-cpu-used", "5",
+    output,
+  ];
   const opts = { timeout: 40000, maxBuffer: 20 * 1024 * 1024 };
-
-  const runOnce = async (a) => {
-    try {
-      await execFileP(ff, buildArgs(a, decoderArgs, start), opts);
-    } catch (e) {
-      if (decoderArgs.length) {
-        decoderArgs = []; // можливо, це не VP9, пробуємо звичайний декодер
-        return runOnce(a);
-      }
-      if (start > 0) {
-        start = 0; // відео коротше за вибраний початок
-        return runOnce(a);
-      }
-      throw e;
-    }
-  };
 
   try {
     for (const a of attempts) {
-      await runOnce(a);
-      let out = fs.readFileSync(output);
-      if (out.length < 1000 && start > 0) {
-        start = 0;
-        await runOnce(a);
-        out = fs.readFileSync(output);
+      try {
+        await execFileP(ff, buildArgs(a, decoderArgs), opts);
+      } catch (e) {
+        if (!decoderArgs.length) throw e;
+        decoderArgs = []; // можливо, це не VP9, пробуємо звичайний декодер
+        await execFileP(ff, buildArgs(a, decoderArgs), opts);
       }
+      const out = fs.readFileSync(output);
       if (out.length <= maxBytes) return out;
     }
     throw new Error(
@@ -1430,7 +955,7 @@ async function webmToGif(buf) {
   const input = path.join("/tmp", `in_${id}`);
   const output = path.join("/tmp", `out_${id}.gif`);
   fs.writeFileSync(input, buf);
-  let dec = buf.subarray(0, 4).equals(WEBM_MAGIC) ? ["-c:v", "libvpx-vp9"] : [];
+  const dec = buf.subarray(0, 4).equals(WEBM_MAGIC) ? ["-c:v", "libvpx-vp9"] : [];
   const args = (d) => [
     "-y",
     ...d,
@@ -1457,36 +982,23 @@ async function webmToGif(buf) {
   }
 }
 
-async function prepare(buf, kind, variant, fx = FX_DEFAULT) {
+async function prepare(buf, kind, variant) {
   if (variant === "video" || variant === "adaptive_video") {
     return {
-      buffer: await toWebm(buf, kind === "emoji", variant === "adaptive_video", fx),
+      buffer: await toWebm(buf, kind === "emoji", variant === "adaptive_video"),
       mime: "video/webm",
       filename: "sticker.webm",
     };
   }
 
-  const imgFx = hasImageFx(fx);
-
   if (kind === "emoji") {
-    let out;
-    if (variant === "adaptive") {
-      // Обводка в білому силуеті не має сенсу, тому її вимикаємо
-      const src = imgFx ? await processImageFx(buf, 100, { ...fx, outline: false }, true) : buf;
-      const mode = imgFx
-        ? fx.removeBg || fx.shape !== "none" || (await hasTransparency(buf))
-          ? "alpha"
-          : "luma"
-        : "auto";
-      out = await toAdaptive(src, { mode, invert: fx.invert });
-    } else if (imgFx) {
-      out = await processImageFx(buf, 100, fx, true);
-    } else {
-      out = await sharp(buf)
-        .resize(100, 100, { fit: "contain", background: TRANSPARENT })
-        .png()
-        .toBuffer();
-    }
+    const out =
+      variant === "adaptive"
+        ? await toAdaptive(buf)
+        : await sharp(buf)
+            .resize(100, 100, { fit: "contain", background: TRANSPARENT })
+            .png()
+            .toBuffer();
     // Емоджі завжди рівно 100×100 (неквадратні картинки вирівнюємо)
     const meta = await sharp(out).metadata();
     if (meta.width !== 100 || meta.height !== 100) {
@@ -1496,10 +1008,9 @@ async function prepare(buf, kind, variant, fx = FX_DEFAULT) {
   }
 
   // Звичайна наліпка: WEBP, більша сторона 512, до 512 КБ
-  const src = imgFx ? await processImageFx(buf, 512, fx, false) : buf;
   let out;
   for (const q of [90, 75, 60, 40]) {
-    out = await sharp(src)
+    out = await sharp(buf)
       .resize(512, 512, { fit: "inside" })
       .webp({ quality: q })
       .toBuffer();
@@ -2215,480 +1726,494 @@ async function resumeZip(chatId, userId) {
 }
 
 
-// ---------- Нарізка на частини ----------
-function parseGrid(g) {
-  const [cols, rows] = String(g).split("x").map(Number);
-  return { cols: cols || 1, rows: rows || 1 };
+// ---------- Адмін-інструменти публічного бота ----------
+const isAdminId = (id) => ADMIN_ID !== "" && String(id) === ADMIN_ID;
+const hasCols = (st) => !!st && "last_seen" in st; // колонки зі статистики вже додані в базу
+const MAX_PACKS = Number(process.env.MAX_PACKS_PER_USER || 30);
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
+
+// Кількість рядків за умовою (PostgREST рахує без завантаження самих рядків)
+async function countWhere(table, filter) {
+  try {
+    const r = await netFetch(
+      `${SB_URL}/rest/v1/${table}?select=user_id${filter ? "&" + filter : ""}&limit=1`,
+      { headers: { ...sbHeaders, Prefer: "count=exact" } }
+    );
+    if (!r.ok) return null;
+    const n = Number((r.headers.get("content-range") || "").split("/")[1]);
+    return Number.isFinite(n) ? n : null;
+  } catch (e) {
+    return null;
+  }
 }
 
-async function gridImageFiles(buf, kind, variant, fx) {
-  const { cols, rows } = parseGrid(fx.grid);
-  const S = kind === "emoji" ? 100 : 512;
-  const big = await sharp(buf)
-    .rotate()
-    .resize(cols * S, rows * S, { fit: "cover" })
-    .ensureAlpha()
-    .png()
-    .toBuffer();
-  const mode =
-    variant === "adaptive" ? ((await hasTransparency(buf)) ? "alpha" : "luma") : null;
+// ---------- Статистика ----------
+async function showStats(chatId, userId) {
+  const ago = (ms) => encodeURIComponent(new Date(Date.now() - ms).toISOString());
+  const [total, a24, a7, a30, n7, uk, en, banned, packs, p24, p7] = await Promise.all([
+    countWhere("pub_users", ""),
+    countWhere("pub_users", `last_seen=gte.${ago(DAY)}`),
+    countWhere("pub_users", `last_seen=gte.${ago(7 * DAY)}`),
+    countWhere("pub_users", `last_seen=gte.${ago(30 * DAY)}`),
+    countWhere("pub_users", `created_at=gte.${ago(7 * DAY)}`),
+    countWhere("pub_users", "lang=eq.uk"),
+    countWhere("pub_users", "lang=eq.en"),
+    countWhere("pub_users", "banned=is.true"),
+    countWhere("pub_packs", ""),
+    countWhere("pub_packs", `created_at=gte.${ago(DAY)}`),
+    countWhere("pub_packs", `created_at=gte.${ago(7 * DAY)}`),
+  ]);
+  const f = (v) => (v === null ? "—" : String(v));
+  const colsOk = a24 !== null;
+  return send(
+    chatId,
+    L(
+      `📊 Статистика\n\n👥 Користувачів: ${f(total)}\n` +
+        `🟢 Активні: за 24 год ${f(a24)}, за 7 днів ${f(a7)}, за 30 днів ${f(a30)}\n` +
+        `🆕 Нові за 7 днів: ${f(n7)}\n` +
+        `🌐 Мова: 🇺🇦 ${f(uk)}, 🇬🇧 ${f(en)}\n` +
+        `🚫 Заблоковані: ${f(banned)}\n\n` +
+        `📚 Пакунків: ${f(packs)} (за 24 год +${f(p24)}, за 7 днів +${f(p7)})` +
+        (colsOk ? "\n\nАктивність і мова рахуються з моменту, коли в базу додали нові колонки." : "\n\n⚠️ Немає частини даних: виконай SQL із файлу supabase_public_bot.sql."),
+      `📊 Stats\n\n👥 Users: ${f(total)}\n` +
+        `🟢 Active: 24 h ${f(a24)}, 7 days ${f(a7)}, 30 days ${f(a30)}\n` +
+        `🆕 New in 7 days: ${f(n7)}\n` +
+        `🌐 Language: 🇺🇦 ${f(uk)}, 🇬🇧 ${f(en)}\n` +
+        `🚫 Banned: ${f(banned)}\n\n` +
+        `📚 Packs: ${f(packs)} (24 h +${f(p24)}, 7 days +${f(p7)})` +
+        (colsOk ? "\n\nActivity and language are counted from when the new columns were added." : "\n\n⚠️ Some data is missing: run the SQL from supabase_public_bot.sql.")
+    )
+  );
+}
 
-  const files = [];
-  for (let idx = 0; idx < cols * rows; idx++) {
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
-    const cell = await sharp(big)
-      .extract({ left: c * S, top: r * S, width: S, height: S })
-      .png()
-      .toBuffer();
-    if (kind === "emoji") {
-      const out =
-        variant === "adaptive" ? await toAdaptive(cell, { mode, invert: fx.invert }) : cell;
-      files.push({ buffer: out, mime: "image/png", filename: "emoji.png" });
+// ---------- Захист: ліміт пакунків і блокування ----------
+async function pruneDeadPacks(userId) {
+  const rows = (await listPacks(userId, 100)) || [];
+  const checked = await Promise.all(
+    rows.map(async (r) => ({ r, res: await tg("getStickerSet", { name: r.pack_name }) }))
+  );
+  let alive = 0;
+  for (const { r, res } of checked) {
+    if (res.ok) alive++;
+    else if (/STICKERSET_INVALID|not found/i.test(res.description || "")) await deletePackRow(r.pack_name);
+    else alive++;
+  }
+  return alive;
+}
+
+// true, якщо людина може створити ще один пакунок
+async function checkPackLimit(chatId, userId) {
+  if (isAdminId(userId)) return true;
+  const rows = await sbJson(`pub_packs?user_id=eq.${userId}&select=pack_name&limit=1000`);
+  if (rows === null || rows.length < MAX_PACKS) return true;
+  const alive = await pruneDeadPacks(userId); // видалені в Telegram пакунки не рахуємо
+  if (alive < MAX_PACKS) return true;
+  await send(
+    chatId,
+    L(
+      `Ти досяг(-ла) ліміту: ${MAX_PACKS} пакунків. Видали непотрібні в /packs, і зможеш створити нові.`,
+      `You've reached the limit of ${MAX_PACKS} packs. Delete ones you don't need in /packs and you can create new ones.`
+    )
+  );
+  return false;
+}
+
+async function setBan(chatId, targetId, on) {
+  if (isAdminId(targetId)) return send(chatId, L("Адміністратора заблокувати не можна 🙂", "The admin can't be banned 🙂"));
+  const ok = await saveState(targetId, { banned: on });
+  if (!ok) {
+    return send(chatId, L("Не вдалося записати. Перевір, чи є колонка banned (SQL у supabase_public_bot.sql).", "Couldn't save. Check that the banned column exists (SQL in supabase_public_bot.sql)."));
+  }
+  return send(chatId, on ? L(`🚫 Заблоковано: ${targetId}`, `🚫 Banned: ${targetId}`) : L(`✅ Розблоковано: ${targetId}`, `✅ Unbanned: ${targetId}`));
+}
+
+async function handleBanCommand(chatId, cmd, text) {
+  if (cmd === "/banned") {
+    const rows = await sbJson("pub_users?select=user_id&banned=is.true&limit=200");
+    if (rows === null) return send(chatId, L("Не вдалося прочитати список (колонка banned є?).", "Couldn't read the list (does the banned column exist?)."));
+    return send(chatId, rows.length ? L(`🚫 Заблоковані (${rows.length}):\n`, `🚫 Banned (${rows.length}):\n`) + rows.map((r) => r.user_id).join("\n") : L("Заблокованих немає.", "No banned users."));
+  }
+  const id = (text.split(/\s+/)[1] || "").trim();
+  if (!/^\d{5,15}$/.test(id)) {
+    return send(chatId, L(`Напиши так: ${cmd} 123456789`, `Use it like this: ${cmd} 123456789`));
+  }
+  return setBan(chatId, Number(id), cmd === "/ban");
+}
+
+// ---------- Скарги: кнопки дій для адміністратора ----------
+async function reportActions(tmp) {
+  const rows = await sbJson(`pub_packs?pack_name=eq.${encodeURIComponent(tmp.name)}&select=user_id`);
+  const owner = rows && rows[0] && rows[0].user_id;
+  if (!owner) {
+    return { inline_keyboard: [[{ text: "ℹ️ Пакунок створений не цим ботом", callback_data: "ra:x" }]] };
+  }
+  const id = packIdOf(tmp.name);
+  return {
+    inline_keyboard: [
+      [{ text: `🚫 Заблокувати автора (${owner})`, callback_data: `ra:b:${owner}` }],
+      [{ text: "🗑 Видалити пакунок", callback_data: `ra:d:${owner}:${id}` }],
+      [{ text: "🚫🗑 І те, і те", callback_data: `ra:a:${owner}:${id}` }],
+      [{ text: "✅ Ігнорувати", callback_data: "ra:x" }],
+    ],
+  };
+}
+
+async function handleReportAction(cq, parts) {
+  if (!isAdminId(cq.from.id)) return;
+  const chatId = cq.message.chat.id;
+  const [, act, owner, id] = parts;
+  const done = [];
+  if (act === "x") {
+    return edit(chatId, cq.message.message_id, (cq.message.text || "") + "\n\n✅ Проігноровано");
+  }
+  if (act === "b" || act === "a") {
+    const ok = await saveState(Number(owner), { banned: true });
+    done.push(ok ? `🚫 Автора ${owner} заблоковано` : "⚠️ Не вдалося заблокувати (немає колонки banned?)");
+  }
+  if (act === "d" || act === "a") {
+    const name = await resolvePackName(Number(owner), id);
+    if (!name) {
+      done.push("⚠️ Пакунок не знайдено в базі");
     } else {
-      let out;
-      for (const q of [90, 75, 60, 40]) {
-        out = await sharp(cell).webp({ quality: q }).toBuffer();
-        if (out.length <= 500 * 1024) break;
+      const res = await tg("deleteStickerSet", { name });
+      if (res.ok || /STICKERSET_INVALID/i.test(res.description || "")) {
+        await deletePackRow(name);
+        done.push("🗑 Пакунок видалено");
+      } else {
+        done.push(`⚠️ Не вдалося видалити: ${res.description}`);
       }
-      files.push({ buffer: out, mime: "image/webp", filename: "sticker.webp" });
     }
   }
-  return files;
+  return edit(chatId, cq.message.message_id, (cq.message.text || "") + "\n\n" + done.join("\n"));
 }
 
-async function handleGrid(chatId, userId, st, f, variant, emoji, fx, isVid) {
-  const { cols, rows } = parseGrid(fx.grid);
-  const total = cols * rows;
-  if (isVid && total > 9) {
-    return fail(
+// ---------- Час за Києвом ----------
+const TZ = "Europe/Kyiv";
+function kyivParts(ts) {
+  const p = new Intl.DateTimeFormat("en-US", {
+    timeZone: TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(new Date(ts));
+  const g = (t) => Number(p.find((x) => x.type === t).value);
+  return { y: g("year"), mo: g("month"), d: g("day"), h: g("hour"), mi: g("minute"), s: g("second") };
+}
+const tzOffsetMs = (ts) => {
+  const k = kyivParts(ts);
+  return Date.UTC(k.y, k.mo - 1, k.d, k.h, k.mi, k.s) - ts;
+};
+function kyivToUtc(y, mo, d, h, mi) {
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  let t = guess - tzOffsetMs(guess);
+  t = guess - tzOffsetMs(t);
+  return t;
+}
+function fmtKyiv(ts) {
+  const k = kyivParts(ts);
+  const z = (n) => String(n).padStart(2, "0");
+  return `${z(k.d)}.${z(k.mo)}.${k.y} ${z(k.h)}:${z(k.mi)}`;
+}
+// "ДД.ММ.РРРР ГГ:ХХ", "РРРР-ММ-ДД ГГ:ХХ" або лише "ГГ:ХХ" (найближчий такий час)
+function parseKyivTime(text) {
+  const s = String(text || "").trim();
+  let m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2})$/);
+  if (m) return kyivToUtc(+m[3], +m[2], +m[1], +m[4], +m[5]);
+  m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})$/);
+  if (m) return kyivToUtc(+m[1], +m[2], +m[3], +m[4], +m[5]);
+  m = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (m) {
+    const k = kyivParts(Date.now());
+    let t = kyivToUtc(k.y, k.mo, k.d, +m[1], +m[2]);
+    if (t <= Date.now()) t += DAY;
+    return t;
+  }
+  return null;
+}
+function tomorrowAt(hour) {
+  const k = kyivParts(Date.now() + DAY);
+  return kyivToUtc(k.y, k.mo, k.d, hour, 0);
+}
+
+// ---------- Розсилка ----------
+const audWhere = (aud, cols) =>
+  (cols ? "&banned=not.is.true" : "") + (aud === "uk" || aud === "en" ? `&lang=eq.${aud}` : "");
+
+async function countUsers(aud, cols) {
+  return countWhere("pub_users", audWhere(aud || "all", cols).replace(/^&/, ""));
+}
+
+async function listUserIds(after, limit, aud, cols) {
+  const rows = await sbJson(
+    `pub_users?select=user_id&user_id=gt.${after}${audWhere(aud || "all", cols)}&order=user_id.asc&limit=${limit}`
+  );
+  return rows ? rows.map((r) => Number(r.user_id)) : null;
+}
+
+const audLabel = (aud) =>
+  aud === "uk" ? L("🇺🇦 українськомовним", "🇺🇦 Ukrainian-speaking users") : aud === "en" ? L("🇬🇧 англомовним", "🇬🇧 English-speaking users") : L("усім", "everyone");
+
+async function startBroadcast(chatId, userId) {
+  await saveState(userId, { step: "bc_wait" });
+  return send(
+    chatId,
+    L(
+      "📣 Розсилка\n\nНадішли повідомлення для користувачів бота: текст, фото, відео чи що завгодно. Не видаляй його з цього чату, доки розсилка не завершиться.",
+      "📣 Broadcast\n\nSend the message for the bot's users: text, a photo, a video, anything. Don't delete it from this chat until the broadcast is done."
+    ),
+    { inline_keyboard: [btnCancel()] }
+  );
+}
+
+// Повідомлення отримано: показуємо перегляд і питаємо, кому надсилати
+async function handleBroadcastMsg(msg, st) {
+  const chatId = msg.chat.id;
+  const userId = msg.from.id;
+  await setTmp(userId, { chat: chatId, msg: msg.message_id, aud: "all" });
+  await saveState(userId, { step: "bc_confirm" });
+  await send(chatId, L("👇 Ось так це побачать люди:", "👇 This is what people will see:"));
+  await tg("copyMessage", { chat_id: chatId, from_chat_id: chatId, message_id: msg.message_id });
+
+  const cols = hasCols(st);
+  const [all, uk, en] = await Promise.all([countUsers("all", cols), cols ? countUsers("uk", cols) : null, cols ? countUsers("en", cols) : null]);
+  const rows = [[{ text: L(`👥 Усім${all !== null ? ` (${all})` : ""}`, `👥 Everyone${all !== null ? ` (${all})` : ""}`), callback_data: "bc:a:all" }]];
+  if (cols) {
+    rows.push([
+      { text: `🇺🇦 (${uk ?? "?"})`, callback_data: "bc:a:uk" },
+      { text: `🇬🇧 (${en ?? "?"})`, callback_data: "bc:a:en" },
+    ]);
+  }
+  rows.push(btnCancel());
+  return send(
+    chatId,
+    L("Кому надіслати?", "Who should get it?") +
+      (cols ? L("\n\nМова відома лише тим, хто писав боту після оновлення.", "\n\nLanguage is known only for people who wrote to the bot after the update.") : ""),
+    { inline_keyboard: rows }
+  );
+}
+
+function timingKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: L("🚀 Зараз", "🚀 Now"), callback_data: "bc:t:now" }],
+      [
+        { text: L("⏰ Через 1 год", "⏰ In 1 hour"), callback_data: "bc:t:1h" },
+        { text: L("⏰ Через 3 год", "⏰ In 3 hours"), callback_data: "bc:t:3h" },
+      ],
+      [{ text: L("⏰ Завтра о 10:00", "⏰ Tomorrow at 10:00"), callback_data: "bc:t:tom" }],
+      [{ text: L("✍️ Свій час", "✍️ Custom time"), callback_data: "bc:t:own" }],
+      btnCancel(),
+    ],
+  };
+}
+
+async function scheduleBroadcast(chatId, userId, tmp, at) {
+  if (!CRON_SECRET) {
+    return send(
       chatId,
       L(
-        "Для відео нарізка можлива максимум 3×3, щоб не перевантажувати сервер. Зміни розмір у /effects.",
-        "For video, slicing is limited to 3×3 so the server isn't overloaded. Change the size in /effects."
+        "Відкладена розсилка потребує змінної CRON_SECRET у Vercel і регулярного виклику сервера (див. інструкцію). Поки що можна надіслати «Зараз».",
+        "Scheduled broadcasts need a CRON_SECRET variable in Vercel and a regular call to the server (see the instructions). For now you can send “Now”."
       )
     );
   }
-  const pr = await progress(chatId, L(`⏳ Нарізаю на ${total} част.`, `⏳ Slicing into ${total} parts`));
-
-  try {
-    const buf = await downloadFile(f.file_id);
-    const deadline = Date.now() + 48000;
-    const cells = isVid ? null : await gridImageFiles(buf, st.kind, variant, fx);
-    let added = 0;
-    let failed = 0;
-    let done = 0;
-    let lastErr = "";
-
-    for (let idx = 0; idx < total; idx++) {
-      if (Date.now() > deadline) break;
-      done++;
-      try {
-        const r = Math.floor(idx / cols);
-        const c = idx % cols;
-        const file = isVid
-          ? {
-              buffer: await toWebm(buf, st.kind === "emoji", variant === "adaptive_video", fx, {
-                crop: { cols, rows, c, r },
-              }),
-              mime: "video/webm",
-              filename: "sticker.webm",
-            }
-          : cells[idx];
-        const result = await uploadToSet(userId, st, file, emoji, isVid ? "video" : "static");
-        if (result.ok) added++;
-        else {
-          failed++;
-          lastErr = explain(result.description);
-        }
-      } catch (e) {
-        failed++;
-        lastErr = explainErr(e);
-      }
-      await pr.set(idx + 1, total);
-    }
-
-    return pr.end(
-      L(`Готово ✅ Додано ${added} із ${total}\n${setLink(st)}`, `Done ✅ Added ${added} of ${total}\n${setLink(st)}`) +
-        (done < total ? L(`\nНе вистачило часу на останні ${total - done}.`, `\nRan out of time for the last ${total - done}.`) : "") +
-        (failed ? L(`\n(${failed} не вдалося: ${lastErr})`, `\n(${failed} failed: ${lastErr})`) : "") +
-        `\n\n${moreHint()}`
-    );
-  } catch (e) {
-    console.error(e);
-    return failErr(chatId, e);
-  }
-}
-
-// ---------- Меню ефектів: окремо для наліпок і для емоджі ----------
-const KINDS = { s: "sticker", e: "emoji" };
-const shapeLabel = (s) =>
-  ({
-    none: L("звичайна", "plain"),
-    rounded: L("заокруглена", "rounded"),
-    circle: L("коло", "circle"),
-    heart: L("серце", "heart"),
-    star: L("зірка", "star"),
-    diamond: L("ромб", "diamond"),
-    hexagon: L("шестикутник", "hexagon"),
-  }[s]);
-const SHAPE_KEYS = ["none", "rounded", "circle", "heart", "star", "diamond", "hexagon"];
-const SHAPE_ICON = {
-  none: "▫️", rounded: "⬜", circle: "⚪", heart: "❤️", star: "⭐", diamond: "🔷", hexagon: "⬡",
-};
-const COLOR_ICON = {
-  white: "⚪", black: "⚫", pink: "🩷", blue: "🔵", purple: "🟣", red: "🔴", yellow: "🟡", green: "🟢",
-};
-const colorName = (c) =>
-  ({
-    white: L("білий", "white"),
-    black: L("чорний", "black"),
-    pink: L("рожевий", "pink"),
-    blue: L("синій", "blue"),
-    purple: L("фіолетовий", "purple"),
-    red: L("червоний", "red"),
-    yellow: L("жовтий", "yellow"),
-    green: L("зелений", "green"),
-  }[c]);
-const WIDTH_KEYS = ["thin", "mid", "thick"];
-const widthLabel = (w) => ({ thin: L("тонка", "thin"), mid: L("середня", "medium"), thick: L("товста", "thick") }[w]);
-const CROP_ORDER = ["off", "trim", "square"];
-const cropLabel = (c) => ({ off: L("вимк.", "off"), trim: L("по краях", "edges"), square: L("квадрат", "square") }[c]);
-const FX_SPEEDS = [0.5, 1, 1.5, 2];
-const FX_STARTS = [0, 1, 2, 3, 5, 10];
-const FX_SCALES = [100, 75, 50];
-const nextOf = (arr, v) => arr[(arr.indexOf(v) + 1) % arr.length];
-const gridLabel = (g) => (g === "off" ? L("вимк.", "off") : g.replace("x", "×"));
-
-function fxText(code) {
-  if (code === "s") {
-    return L(
-      "🎛 Ефекти наліпок\n\n" +
-        "Діють на кожен новий файл, який надсилаєш у пакунок наліпок.\n\n" +
-        "Картинки: обводка (колір і товщина), прибрати однотонний фон, обрізка, форма, розмір.\n" +
-        "Нарізка: велику картинку чи відео ріже на частини N×M і додає всі.\n" +
-        "Відео: швидкість, реверс, з якої секунди брати 3 секунди, зелений фон.\n\n" +
-        "Обводка, фон, обрізка, форма й розмір діють лише на картинки.",
-      "🎛 Sticker effects\n\n" +
-        "They apply to every new file you send into a sticker pack.\n\n" +
-        "Images: outline (color and width), remove a solid background, crop, shape, size.\n" +
-        "Slicing: cuts a big image or video into N×M parts and adds them all.\n" +
-        "Video: speed, reverse, which second to start from, green screen.\n\n" +
-        "Outline, background, crop, shape and size work on images only."
-    );
-  }
-  return L(
-    "🎛 Ефекти емоджі\n\n" +
-      "Діють на кожен новий файл, який надсилаєш у пакунок емоджі.\n\n" +
-      "Картинки: обводка (колір і товщина), прибрати однотонний фон, автообрізка, форма.\n" +
-      "Обрізка фото: велику картинку чи відео ріже на частини N×M і додає всі.\n" +
-      "Відео: швидкість, реверс, з якої секунди брати 3 секунди, зелений фон.\n" +
-      "Силует: для адаптивних емоджі без прозорості, малюнок темний чи світлий.\n\n" +
-      "Обводка, фон, обрізка й форма діють лише на картинки.",
-    "🎛 Emoji effects\n\n" +
-      "They apply to every new file you send into an emoji pack.\n\n" +
-      "Images: outline (color and width), remove a solid background, auto-crop, shape.\n" +
-      "Photo slicing: cuts a big image or video into N×M parts and adds them all.\n" +
-      "Video: speed, reverse, which second to start from, green screen.\n" +
-      "Silhouette: for adaptive emoji without transparency, is the drawing dark or light.\n\n" +
-      "Outline, background, crop and shape work on images only."
-  );
-}
-
-function fxKeyboard(fx, code) {
-  const isE = code === "e";
-  const tick = (v) => (v ? "✅" : "▫️");
-  const oc = fx.outlineColor in COLOR_ICON ? fx.outlineColor : "white";
-  const cb = (key) => `fx:${code}:${key}`;
-  const rows = [
-    [
-      { text: `🖍 ${L("Обводка", "Outline")}: ${fx.outline ? COLOR_ICON[oc] + " " + colorName(oc) : L("вимк.", "off")}`, callback_data: cb("outlinemenu") },
-      { text: `${tick(fx.removeBg)} ${L("Прибрати фон", "Remove bg")}`, callback_data: cb("removeBg") },
-    ],
-    [
-      { text: `✂️ ${isE ? L("Автообрізка", "Auto-crop") : L("Обрізка", "Crop")}: ${cropLabel(fx.crop)}`, callback_data: cb("crop") },
-      { text: `${SHAPE_ICON[fx.shape]} ${L("Форма", "Shape")}: ${shapeLabel(fx.shape)}`, callback_data: cb("shapemenu") },
-    ],
-  ];
-  if (isE) {
-    rows.push([
-      { text: `✂️ ${L("Обрізка фото", "Photo slicing")}: ${gridLabel(fx.grid)}`, callback_data: cb("gridmenu") },
-      { text: `🎨 ${L("Силует", "Silhouette")}: ${fx.invert ? L("світлий малюнок", "light drawing") : L("темний малюнок", "dark drawing")}`, callback_data: cb("invert") },
-    ]);
-  } else {
-    rows.push([
-      { text: `📏 ${L("Розмір", "Size")}: ${fx.scale}%`, callback_data: cb("scale") },
-      { text: `🧩 ${L("Нарізка", "Slicing")}: ${gridLabel(fx.grid)}`, callback_data: cb("gridmenu") },
-    ]);
-  }
-  rows.push(
-    [
-      { text: `⏱ ${L("Швидкість", "Speed")}: ${fx.speed}×`, callback_data: cb("speed") },
-      { text: `${tick(fx.reverse)} ${L("Реверс", "Reverse")}`, callback_data: cb("reverse") },
-    ],
-    [
-      { text: `▶️ ${L("Початок відео", "Video start")}: ${fx.start} ${L("с", "s")}`, callback_data: cb("start") },
-      { text: `${tick(fx.chroma)} ${L("Зелений фон", "Green screen")}`, callback_data: cb("chroma") },
-    ],
-    [
-      { text: L("♻️ Скинути все", "♻️ Reset all"), callback_data: cb("reset") },
-      { text: L("✅ Готово", "✅ Done"), callback_data: cb("done") },
-    ]
-  );
-  return { inline_keyboard: rows };
-}
-
-function outlineKeyboard(fx, code) {
-  const names = Object.keys(COLOR_ICON);
-  const colorBtn = (n) => ({
-    text: `${COLOR_ICON[n]}${fx.outline && fx.outlineColor === n ? "✅" : ""}`,
-    callback_data: `fc:${code}:${n}`,
-  });
-  return {
-    inline_keyboard: [
-      names.slice(0, 4).map(colorBtn),
-      names.slice(4).map(colorBtn),
-      WIDTH_KEYS.map((w) => ({
-        text: `${fx.outlineWidth === w ? "✅ " : ""}${widthLabel(w)}`,
-        callback_data: `fw:${code}:${w}`,
-      })),
-      [
-        { text: L("⛔ Без обводки", "⛔ No outline"), callback_data: `fc:${code}:off` },
-        { text: L("⬅️ Назад", "⬅️ Back"), callback_data: `fb:${code}:main` },
-      ],
-    ],
-  };
-}
-
-function shapeKeyboard(fx, code) {
-  const btn = (s) => ({
-    text: `${fx.shape === s ? "✅ " : ""}${SHAPE_ICON[s]} ${shapeLabel(s)}`,
-    callback_data: `fs:${code}:${s}`,
-  });
-  return {
-    inline_keyboard: [
-      [btn("none"), btn("rounded")],
-      [btn("circle"), btn("heart")],
-      [btn("star"), btn("diamond")],
-      [btn("hexagon")],
-      [{ text: L("⬅️ Назад", "⬅️ Back"), callback_data: `fb:${code}:main` }],
-    ],
-  };
-}
-
-function gridKeyboard(fx, code) {
-  const rows = [];
-  for (let r = 1; r <= 5; r++) {
-    const row = [];
-    for (let c = 1; c <= 5; c++) {
-      if (c === 1 && r === 1) {
-        row.push({ text: fx.grid === "off" ? "✅ ⛔" : "⛔", callback_data: `fg:${code}:off` });
-        continue;
-      }
-      const key = `${c}x${r}`;
-      row.push({ text: `${fx.grid === key ? "✅" : ""}${c}×${r}`, callback_data: `fg:${code}:${key}` });
-    }
-    rows.push(row);
-  }
-  rows.push([{ text: L("⬅️ Назад", "⬅️ Back"), callback_data: `fb:${code}:main` }]);
-  return { inline_keyboard: rows };
-}
-
-function fxView(page, fx, code) {
-  if (page === "outline") {
-    const oc = fx.outlineColor in COLOR_ICON ? fx.outlineColor : "white";
-    const now = fx.outline ? `${COLOR_ICON[oc]} ${colorName(oc)}, ${widthLabel(fx.outlineWidth)}` : L("вимкнено", "off");
-    return {
-      text: L(
-        `🖍 Обводка\n\nОбери колір (два верхні ряди) і товщину. Натискання кольору вмикає обводку.\nЗараз: ${now}.`,
-        `🖍 Outline\n\nPick a color (top two rows) and a width. Tapping a color turns the outline on.\nNow: ${now}.`
-      ),
-      kb: outlineKeyboard(fx, code),
-    };
-  }
-  if (page === "shape") {
-    return {
-      text: L(
-        `🔷 Форма\n\nУ яку форму обрізати картинку. Для всіх форм, крім заокругленої, її спершу обрізає до квадрата по центру.\nЗараз: ${SHAPE_ICON[fx.shape]} ${shapeLabel(fx.shape)}.`,
-        `🔷 Shape\n\nWhich shape to cut the image into. For every shape except rounded, it's first cropped to a centered square.\nNow: ${SHAPE_ICON[fx.shape]} ${shapeLabel(fx.shape)}.`
-      ),
-      kb: shapeKeyboard(fx, code),
-    };
-  }
-  if (page === "grid") {
-    return {
-      text: L(
-        `${code === "e" ? "✂️ Обрізка фото" : "🧩 Нарізка"}\n\n` +
-          "Обери формат N×M: N частин у ширину, M у висоту. Наприклад, 3×2 це 6 частин. " +
-          "Частини додаються по черзі: зліва направо, зверху вниз.\n" +
-          "Для відео не більше 9 частин. У нарізці обводка, фон, форма й обрізка не діють.\n" +
-          `Зараз: ${gridLabel(fx.grid)}.\n\n⛔ вимикає нарізку.`,
-        `${code === "e" ? "✂️ Photo slicing" : "🧩 Slicing"}\n\n` +
-          "Pick an N×M format: N parts wide, M tall. For example, 3×2 is 6 parts. " +
-          "Parts are added in order: left to right, top to bottom.\n" +
-          "Video is limited to 9 parts. Outline, background, shape and crop don't apply while slicing.\n" +
-          `Now: ${gridLabel(fx.grid)}.\n\n⛔ turns slicing off.`
-      ),
-      kb: gridKeyboard(fx, code),
-    };
-  }
-  return { text: fxText(code), kb: fxKeyboard(fx, code) };
-}
-
-function fxSummary(fx, code) {
-  const on = [];
-  const oc = fx.outlineColor in COLOR_ICON ? fx.outlineColor : "white";
-  if (fx.outline) on.push(L(`обводка ${colorName(oc)}`, `${colorName(oc)} outline`));
-  if (fx.removeBg) on.push(L("прибрати фон", "remove background"));
-  if (fx.crop !== "off") on.push(L(`обрізка: ${cropLabel(fx.crop)}`, `crop: ${cropLabel(fx.crop)}`));
-  if (fx.shape !== "none") on.push(L(`форма: ${shapeLabel(fx.shape)}`, `shape: ${shapeLabel(fx.shape)}`));
-  if (code === "s" && fx.scale !== 100) on.push(L(`розмір ${fx.scale}%`, `size ${fx.scale}%`));
-  if (fx.speed !== 1) on.push(L(`швидкість ${fx.speed}×`, `speed ${fx.speed}×`));
-  if (fx.reverse) on.push(L("реверс", "reverse"));
-  if (fx.start) on.push(L(`початок з ${fx.start} с`, `start at ${fx.start} s`));
-  if (fx.chroma) on.push(L("зелений фон", "green screen"));
-  if (fx.grid !== "off") on.push(`${code === "e" ? L("обрізка фото", "photo slicing") : L("нарізка", "slicing")} ${gridLabel(fx.grid)}`);
-  if (code === "e" && fx.invert) on.push(L("світлий силует", "light silhouette"));
-  return on;
-}
-
-// /effects: якщо зараз додаєш у пакунок, показуємо ефекти його типу, інакше питаємо
-async function showFxEntry(chatId, userId) {
+  if (at <= Date.now() + 60 * 1000) return send(chatId, L("Цей час уже минув. Вкажи майбутній.", "That time has passed. Pick a future time."));
   const st = await getState(userId);
-  if (st.step === "ready" && st.kind) {
-    const code = st.kind === "emoji" ? "e" : "s";
-    return send(chatId, fxText(code), fxKeyboard(fxOf(st, st.kind), code));
-  }
-  return send(chatId, L("Ефекти яких пакунків налаштовуємо?", "Effects for which packs?"), {
-    inline_keyboard: [
-      [{ text: L("🎛 Ефекти наліпок", "🎛 Sticker effects"), callback_data: "fx:s:menu" }],
-      [{ text: L("🎛 Ефекти емоджі", "🎛 Emoji effects"), callback_data: "fx:e:menu" }],
-    ],
+  const id = Date.now().toString(36);
+  await patchOpts(userId, (o) => {
+    o.bcs = (o.bcs || []).concat([{ id, chat: tmp.chat, msg: tmp.msg, aud: tmp.aud || "all", cols: hasCols(st), at }]).slice(-10);
+    delete o.tmp;
+    return o;
   });
+  await saveState(userId, { step: null });
+  return send(
+    chatId,
+    L(
+      `⏰ Заплановано на ${fmtKyiv(at)} (Київ) для: ${audLabel(tmp.aud)}.\nНе видаляй вихідне повідомлення з чату. Список і скасування: /scheduled`,
+      `⏰ Scheduled for ${fmtKyiv(at)} (Kyiv) for: ${audLabel(tmp.aud)}.\nDon't delete the original message from the chat. List and cancel: /scheduled`
+    ),
+    mainMenu()
+  );
 }
 
-async function handleFx(cq, a, code, key) {
+async function startBroadcastNow(chatId, userId, tmp) {
+  const st = await getState(userId);
+  const cols = hasCols(st);
+  const total = await countUsers(tmp.aud || "all", cols);
+  await patchOpts(userId, (o) => {
+    o.bc = { chat: tmp.chat, msg: tmp.msg, aud: tmp.aud || "all", cols, after: 0, sent: 0, blocked: 0, failed: 0, total: total || 0 };
+    delete o.tmp;
+    return o;
+  });
+  await saveState(userId, { step: null });
+  return runBroadcast(chatId, userId, {});
+}
+
+async function showScheduled(chatId, userId) {
+  const list = parseOpts(await getState(userId)).bcs || [];
+  if (!list.length) return send(chatId, L("Запланованих розсилок немає.", "No scheduled broadcasts."));
+  return send(
+    chatId,
+    L("⏰ Заплановані розсилки:", "⏰ Scheduled broadcasts:") + "\n\n" + list.map((b, i) => `${i + 1}. ${fmtKyiv(b.at)} — ${audLabel(b.aud)}`).join("\n"),
+    {
+      inline_keyboard: list.map((b, i) => [
+        { text: L(`❌ Скасувати ${i + 1}`, `❌ Cancel ${i + 1}`), callback_data: `bc:x:${b.id}` },
+      ]),
+    }
+  );
+}
+
+async function handleBroadcastCb(cq, parts) {
   const chatId = cq.message.chat.id;
   const userId = cq.from.id;
-  const messageId = cq.message.message_id;
+  if (!isAdminId(userId)) return;
+  const [, sub, arg] = parts;
+  const st = await getState(userId);
+  const tmp = parseOpts(st).tmp;
 
-  // Кнопка зі старого меню
-  if (code === "menu") return showFxEntry(chatId, userId);
-  const kind = KINDS[code];
-  if (!kind) return send(chatId, L("Це старе меню ефектів. Відкрий /effects ще раз.", "That's an old effects menu. Open /effects again."));
-
-  const show = async (page) => {
-    const fx = fxOf(await getState(userId), kind);
-    const v = fxView(page, fx, code);
-    return edit(chatId, messageId, v.text, v.kb);
-  };
-
-  if (a === "fb") return show("main");
-  if (a === "fx") {
-    if (key === "menu") return show("main");
-    if (key === "outlinemenu") return show("outline");
-    if (key === "shapemenu") return show("shape");
-    if (key === "gridmenu") return show("grid");
-    if (key === "done") {
-      const on = fxSummary(fxOf(await getState(userId), kind), code);
-      return edit(
+  if (sub === "resume") return runBroadcast(chatId, userId, {});
+  if (sub === "x") {
+    await patchOpts(userId, (o) => {
+      o.bcs = (o.bcs || []).filter((b) => b.id !== arg);
+      return o;
+    });
+    return send(chatId, L("Скасовано ✅", "Canceled ✅"));
+  }
+  if (st.step !== "bc_confirm" || !tmp) {
+    return send(chatId, L("Спершу підготуй повідомлення: /broadcast", "Prepare a message first: /broadcast"));
+  }
+  if (sub === "a") {
+    tmp.aud = ["all", "uk", "en"].includes(arg) ? arg : "all";
+    await setTmp(userId, tmp);
+    return send(chatId, L(`Надсилаємо ${audLabel(tmp.aud)}. Коли?`, `Sending to ${audLabel(tmp.aud)}. When?`), timingKeyboard());
+  }
+  if (sub === "t") {
+    if (arg === "now") return startBroadcastNow(chatId, userId, tmp);
+    if (arg === "1h") return scheduleBroadcast(chatId, userId, tmp, Date.now() + HOUR);
+    if (arg === "3h") return scheduleBroadcast(chatId, userId, tmp, Date.now() + 3 * HOUR);
+    if (arg === "tom") return scheduleBroadcast(chatId, userId, tmp, tomorrowAt(10));
+    if (arg === "own") {
+      await saveState(userId, { step: "bc_time" });
+      return send(
         chatId,
-        messageId,
-        L(`✅ Ефекти ${code === "e" ? "емоджі" : "наліпок"} збережено.\n`, `✅ ${code === "e" ? "Emoji" : "Sticker"} effects saved.\n`) +
-          (on.length ? L(`Зараз увімкнено: ${on.join(", ")}.`, `On now: ${on.join(", ")}.`) : L("Зараз усі ефекти вимкнені.", "All effects are off.")) +
-          L("\nЗмінити: /effects", "\nChange them: /effects"),
-        {
-          inline_keyboard: [
-            [
-              code === "e"
-                ? { text: L("➕ Створити емоджі", "➕ Create emoji"), callback_data: "new:emoji" }
-                : { text: L("➕ Створити стікер-пак", "➕ Create sticker pack"), callback_data: "new:sticker" },
-            ],
-          ],
-        }
+        L(
+          "Напиши дату й час за Києвом, наприклад:\n20.12.2026 18:30\nабо лише час (найближчий такий): 18:30",
+          "Send the date and time in Kyiv time, for example:\n20.12.2026 18:30\nor just a time (the nearest one): 18:30"
+        ),
+        { inline_keyboard: [btnCancel()] }
       );
     }
   }
+}
 
-  const { ok } = await patchOpts(userId, (o) => {
-    const k = code === "e" ? "fxe" : "fxs";
-    const cur = { ...FX_DEFAULT, ...(o[k] || o.fx || {}) };
-    if (a === "fx") {
-      if (key === "reset") Object.assign(cur, FX_DEFAULT);
-      else if (key === "crop") cur.crop = nextOf(CROP_ORDER, cur.crop);
-      else if (key === "scale") cur.scale = nextOf(FX_SCALES, cur.scale);
-      else if (key === "speed") cur.speed = nextOf(FX_SPEEDS, cur.speed);
-      else if (key === "start") cur.start = nextOf(FX_STARTS, cur.start);
-      else if (["removeBg", "reverse", "chroma", "invert"].includes(key)) cur[key] = !cur[key];
-    } else if (a === "fc") {
-      if (key === "off") cur.outline = false;
-      else if (COLOR_ICON[key]) {
-        cur.outline = true;
-        cur.outlineColor = key;
-      }
-    } else if (a === "fw") {
-      if (WIDTH_KEYS.includes(key)) {
-        cur.outline = true;
-        cur.outlineWidth = key;
-      }
-    } else if (a === "fs") {
-      if (SHAPE_KEYS.includes(key)) cur.shape = key;
-    } else if (a === "fg") {
-      if (key === "off" || /^[1-5]x[1-5]$/.test(key)) cur.grid = key;
+async function handleBroadcastTime(msg, st, text) {
+  const chatId = msg.chat.id;
+  const userId = msg.from.id;
+  const at = parseKyivTime(text);
+  if (at === null) {
+    return send(chatId, L("Не зрозуміла час. Приклад: 20.12.2026 18:30", "I didn't get that time. Example: 20.12.2026 18:30"), { inline_keyboard: [btnCancel()] });
+  }
+  const tmp = parseOpts(st).tmp;
+  if (!tmp) return send(chatId, L("Щось пішло не так. Почни знову: /broadcast", "Something went wrong. Start again: /broadcast"));
+  return scheduleBroadcast(chatId, userId, tmp, at);
+}
+
+// opt.auto: запуск за розкладом (без кнопок, підсумок надсилається лише в кінці)
+async function runBroadcast(chatId, userId, opt) {
+  const st = await getState(userId);
+  const job = parseOpts(st).bc;
+  if (!job) return send(chatId, L("Немає незавершеної розсилки.", "There's no unfinished broadcast."));
+
+  const auto = !!(opt && opt.auto);
+  const deadline = Date.now() + 55000;
+  const pr = auto
+    ? { set: async () => {}, end: (text, kb) => (text ? send(chatId, text, kb) : null) }
+    : await progress(chatId, L("📣 Розсилаю…", "📣 Sending…"));
+  const doneCount = () => job.sent + job.blocked + job.failed;
+  const resumeKb = { inline_keyboard: [[{ text: L("▶️ Продовжити", "▶️ Continue"), callback_data: "bc:resume" }]] };
+  let paused = false;
+  let saved = 0;
+
+  const save = () =>
+    patchOpts(userId, (o) => {
+      o.bc = job;
+      return o;
+    });
+
+  while (!paused) {
+    const ids = await listUserIds(job.after, 500, job.aud, job.cols);
+    if (ids === null) {
+      await save();
+      return auto
+        ? null
+        : pr.end(L("Не вдалося прочитати список користувачів 😕 Натисни «Продовжити» трохи пізніше.", "Couldn't read the user list 😕 Tap “Continue” a bit later."), resumeKb);
     }
-    o[k] = cur;
+    if (!ids.length) break;
+    for (const id of ids) {
+      if (Date.now() > deadline) {
+        paused = true;
+        break;
+      }
+      const r = await tg("copyMessage", { chat_id: id, from_chat_id: job.chat, message_id: job.msg });
+      if (r.ok) {
+        job.sent++;
+      } else if (r.error_code === 429 && r.parameters && r.parameters.retry_after > 5) {
+        paused = true; // Telegram просить довго чекати: продовжимо пізніше
+        break;
+      } else if (/message to copy not found|message_id_invalid/i.test(r.description || "")) {
+        await save();
+        return pr.end(L("Вихідне повідомлення видалено з чату, розсилку зупинено. Почни знову: /broadcast", "The original message was deleted from the chat, so the broadcast stopped. Start again: /broadcast"));
+      } else if (/blocked|deactivated|chat not found|forbidden/i.test(r.description || "")) {
+        job.blocked++;
+      } else {
+        job.failed++;
+      }
+      job.after = id;
+      if (++saved % 50 === 0) await save();
+      await pr.set(doneCount(), Math.max(job.total, doneCount()));
+      await sleep(45); // близько 20 повідомлень за секунду, у межах лімітів Telegram
+    }
+  }
+
+  if (paused) {
+    await save();
+    return auto
+      ? null
+      : pr.end(
+          L(`Надіслано ${job.sent}${job.total ? ` із ${job.total}` : ""}. Не вистачило часу за один раз, натисни «Продовжити».`, `Sent ${job.sent}${job.total ? ` of ${job.total}` : ""}. Ran out of time in one go, tap “Continue”.`),
+          resumeKb
+        );
+  }
+
+  await patchOpts(userId, (o) => {
+    delete o.bc;
     return o;
   });
-
-  // Після вибору кольору чи товщини лишаємось у підменю обводки, після форми й нарізки повертаємось
-  await show(a === "fc" || a === "fw" ? "outline" : "main");
-  if (!ok) {
-    await send(
-      chatId,
-      L(
-        "⚠️ Не вдалося зберегти ефекти в базі. Потрібна колонка opts у таблиці users. Поки що ефекти можуть «забуватись».",
-        "⚠️ Couldn't save effects to the database. The users table needs an opts column. Effects may be forgotten for now."
-      )
-    );
-  }
-}
-
-// ---------- Меню: наліпки й емоджі ----------
-function kindMenu(which) {
-  if (which === "sticker") {
-    return {
-      text: L("🖼 Наліпки\n\nНалаштуй ефекти або одразу створи пакунок.", "🖼 Stickers\n\nSet up effects or create a pack right away."),
-      kb: {
-        inline_keyboard: [
-          [{ text: L("🎛 Ефекти наліпок", "🎛 Sticker effects"), callback_data: "fx:s:menu" }],
-          [{ text: L("➕ Створити пакунок стікерів", "➕ Create a sticker pack"), callback_data: "new:sticker" }],
-          [{ text: L("⬅️ Назад", "⬅️ Back"), callback_data: "mn:main" }],
-        ],
-      },
-    };
-  }
-  return {
-    text: L(
-      "😀 Емоджі\n\nНалаштуй ефекти або створи пакунок: адаптивні міняють колір під текст, звичайні можуть бути будь-якими.",
-      "😀 Emoji\n\nSet up effects or create a pack: adaptive ones change color with the text, regular ones can be anything."
+  return pr.end(
+    L(
+      `Розсилку завершено ✅ (${audLabel(job.aud)})\nОтримали: ${job.sent}\nЗаблокували бота чи видалили акаунт: ${job.blocked}` + (job.failed ? `\nІнші помилки: ${job.failed}` : ""),
+      `Broadcast finished ✅ (${audLabel(job.aud)})\nDelivered: ${job.sent}\nBlocked the bot or deleted the account: ${job.blocked}` + (job.failed ? `\nOther errors: ${job.failed}` : "")
     ),
-    kb: {
-      inline_keyboard: [
-        [{ text: L("🎛 Ефекти емоджі", "🎛 Emoji effects"), callback_data: "fx:e:menu" }],
-        [{ text: L("🎨 Створити адаптивні", "🎨 Create adaptive"), callback_data: "t:emoji:adaptive" }],
-        [{ text: L("😀 Створити звичайні", "😀 Create regular"), callback_data: "t:emoji:mixed" }],
-        [{ text: L("⬅️ Назад", "⬅️ Back"), callback_data: "mn:main" }],
-      ],
-    },
-  };
+    mainMenu()
+  );
 }
 
-async function handleMenu(cq, which) {
-  const chatId = cq.message.chat.id;
-  const messageId = cq.message.message_id;
-  const view = which === "main" ? { text: L("Що створюємо?", "What shall we create?"), kb: mainMenu() } : kindMenu(which);
-  if (!view || !view.kb) return;
-  return edit(chatId, messageId, view.text, view.kb);
+// Запуск за розкладом: викликається зовні (cron) через GET /api/webhook?key=CRON_SECRET
+async function runCron() {
+  if (!ADMIN_ID) return;
+  const admin = Number(ADMIN_ID);
+  await als.run({ lang: "uk", uid: admin, what: "cron" }, async () => {
+    const o = parseOpts(await getState(admin));
+    if (o.bc) return runBroadcast(admin, admin, { auto: true });
+    const due = (o.bcs || []).filter((b) => b.at <= Date.now()).sort((a, b) => a.at - b.at)[0];
+    if (!due) return;
+    const total = await countUsers(due.aud, due.cols);
+    await patchOpts(admin, (x) => {
+      x.bcs = (x.bcs || []).filter((b) => b.id !== due.id);
+      x.bc = { chat: due.chat, msg: due.msg, aud: due.aud, cols: due.cols, after: 0, sent: 0, blocked: 0, failed: 0, total: total || 0 };
+      return x;
+    });
+    return runBroadcast(admin, admin, { auto: true });
+  });
 }
 
 
@@ -3880,8 +3405,8 @@ async function handleCallback(cq) {
     if (st.step !== "link") return;
     return acceptLink(chatId, userId, st, makePackName(newTs(), userId));
   }
-  if (["fx", "fc", "fw", "fs", "fg", "fb"].includes(a)) return handleFx(cq, a, kind, variant);
-  if (a === "mn") return handleMenu(cq, kind);
+  if (a === "bc") return handleBroadcastCb(cq, parts);
+  if (a === "ra") return handleReportAction(cq, parts);
   if (["pm", "pa", "pr", "px", "pd", "pdy", "pe", "po", "pk", "pv", "pb", "pdb", "pj", "pjc", "pja", "pjn", "pc", "pcp", "pcu", "pcr"].includes(a)) {
     return packAction(a, kind, chatId, userId);
   }
@@ -3930,24 +3455,24 @@ async function handleUpdate(update) {
   // /id працює для всіх: так людина дізнається свій ID
   if (cmd === "/id") return send(chatId, L(`Твій Telegram ID: ${userId}`, `Your Telegram ID: ${userId}`));
 
-  // Перевірка доступу
-  if (!isAdmin && !(await isAllowed(userId))) {
-    return send(
-      chatId,
-      L(
-        `🔒 Цей бот приватний.\n\nТвій ID: ${userId}\nНадішли його адміністратору, щоб отримати доступ.`,
-        `🔒 This bot is private.\n\nYour ID: ${userId}\nSend it to the admin to get access.`
-      )
-    );
-  }
+  
 
   await ensureCommands();
 
   // Новий користувач потрапляє в базу одразу (це потрібно, зокрема, для розсилки)
   if (!st0 || Object.keys(st0).length === 0) await saveState(userId, {});
 
-  
-  
+  // Заблокованим користувачам бот не відповідає
+  if (st0.banned === true && !isAdmin) {
+    return send(chatId, L("Доступ до бота обмежено.", "Access to the bot is restricted."));
+  }
+  // Остання активність і мова (для статистики й розсилки); пишемо не частіше разу на годину
+  if ("last_seen" in st0) {
+    const lastMs = st0.last_seen ? Date.parse(st0.last_seen) : 0;
+    if (Date.now() - lastMs > 3600 * 1000 || st0.lang !== curLang()) {
+      await saveState(userId, { last_seen: new Date().toISOString(), lang: curLang() });
+    }
+  }
 
   if (cq) return handleCallback(cq);
   if (!msg) return;
@@ -4006,35 +3531,12 @@ async function handleUpdate(update) {
       if (!isAdmin) return send(chatId, L("Ця команда лише для адміністратора.", "This command is for the admin only."));
       return send(chatId, await debugSupabase(userId));
     }
-    if (cmd === "/effects") return showFxEntry(chatId, userId);
-    if (cmd === "/stickers") return send(chatId, kindMenu("sticker").text, kindMenu("sticker").kb);
-    if (cmd === "/emojis") return send(chatId, kindMenu("emoji").text, kindMenu("emoji").kb);
-    if (["/adduser", "/removeuser", "/users"].includes(cmd)) {
+    if (["/broadcast", "/stats", "/ban", "/unban", "/banned", "/scheduled"].includes(cmd)) {
       if (!isAdmin) return send(chatId, L("Ця команда лише для адміністратора.", "This command is for the admin only."));
-      if (cmd === "/users") {
-        const ids = await listAllowed();
-        if (!ids) {
-          return send(chatId, L("Не вдалося прочитати список. Перевір таблицю allowed_users у Supabase.", "Couldn't read the list. Check the allowed_users table in Supabase."));
-        }
-        return send(
-          chatId,
-          ids.length
-            ? L(`Люди з доступом (${ids.length}):\n`, `People with access (${ids.length}):\n`) + ids.join("\n")
-            : L("Список порожній. Адміністратор має доступ завжди.", "The list is empty. The admin always has access.")
-        );
-      }
-      const id = (text.split(/\s+/)[1] || "").trim();
-      if (!/^\d{5,15}$/.test(id)) {
-        return send(chatId, L(`Напиши так: ${cmd} 123456789\n(ID людина дізнається, надіславши боту /id)`, `Use it like this: ${cmd} 123456789\n(a person can find their ID by sending /id to the bot)`));
-      }
-      if (cmd === "/adduser") {
-        const res = await addAllowed(id);
-        if (!res.ok) return send(chatId, L(`Не вдалося записати в базу 😕\n${res.info}`, `Couldn't save to the database 😕\n${res.info}`));
-        await send(Number(id), "✅ Доступ відкрито / Access granted. /start");
-        return send(chatId, L(`Додано: ${id} ✅`, `Added: ${id} ✅`));
-      }
-      const res = await removeAllowed(id);
-      return send(chatId, res.ok ? L(`Доступ забрано: ${id} ✅`, `Access removed: ${id} ✅`) : L(`Не вдалося видалити 😕\n${res.info}`, `Couldn't remove 😕\n${res.info}`));
+      if (cmd === "/broadcast") return startBroadcast(chatId, userId);
+      if (cmd === "/stats") return showStats(chatId, userId);
+      if (cmd === "/scheduled") return showScheduled(chatId, userId);
+      return handleBanCommand(chatId, cmd, text);
     }
     return send(chatId, L("Не знаю такої команди. Спробуй /help", "I don't know that command. Try /help"));
   }
@@ -4087,7 +3589,11 @@ async function handleUpdate(update) {
   // Видалення елементів
   if (st.step === "remove") return removeFromPack(msg, st, customEmoji);
 
-  
+  if (st.step === "bc_wait") return handleBroadcastMsg(msg, st);
+  if (st.step === "bc_time") return handleBroadcastTime(msg, st, text);
+  if (st.step === "bc_confirm") {
+    return send(chatId, L("Обери кнопку під переглядом або натисни /cancel.", "Use the buttons under the preview or press /cancel."));
+  }
 
   // Скарги
   if (st.step === "report" || st.step === "report_text") return handleReportStep(msg, st, text);
